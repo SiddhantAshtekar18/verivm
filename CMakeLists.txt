@@ -18,6 +18,7 @@ endif()
 
 add_library(verivm_core STATIC
   src/wire_protocol.cpp
+  src/workspace.cpp
 )
 target_include_directories(verivm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(verivm_core PUBLIC nlohmann_json::nlohmann_json)
@@ -29,10 +30,20 @@ target_link_libraries(verivm PRIVATE verivm_core)
 target_compile_options(verivm PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
 target_link_options(verivm PRIVATE ${VERIVM_SAN_FLAGS})
 
+# Linked statically without sanitizers so it can boot as PID 1 inside initrd.img.
+add_executable(verivm-guest-agent src/guest/guest_init.cpp src/wire_protocol.cpp)
+target_include_directories(verivm-guest-agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(verivm-guest-agent PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(verivm-guest-agent PRIVATE ${VERIVM_WARN_FLAGS})
+target_link_options(verivm-guest-agent PRIVATE -static)
+
 if(VERIVM_BUILD_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
-  add_executable(verivm_tests tests/cpp/test_wire_protocol.cpp)
+  add_executable(verivm_tests
+    tests/cpp/test_wire_protocol.cpp
+    tests/cpp/test_workspace.cpp
+  )
   target_link_libraries(verivm_tests PRIVATE verivm_core GTest::gtest_main)
   target_compile_options(verivm_tests PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
   target_link_options(verivm_tests PRIVATE ${VERIVM_SAN_FLAGS})
