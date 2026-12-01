@@ -193,6 +193,41 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
             proc.wait(timeout=20)
             self.assertEqual(proc.returncode, 0)
 
+    def test_patch_mode_verifies_fix_without_mutating_host(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="verivm-patch-") as tmp:
+            ws = Path(tmp)
+            buggy_src = "def add(a, b):\n    return a - b\n"
+            (ws / "calc.py").write_text(buggy_src)
+            (ws / "test_calc.py").write_text(
+                "import unittest\n"
+                "from calc import add\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(add(2, 3), 5)\n"
+            )
+
+            # Without the patch, tests fail inside microVM.
+            base_report = self.vm.verify(ws, "python3 -m unittest -v", timeout_ms=15000)
+            self.assertEqual(base_report.status, "FAIL")
+
+            # Applying an AI-generated patch tests the fix inside microVM while leaving host buggy.
+            fix_patch = (
+                "--- a/calc.py\n"
+                "+++ b/calc.py\n"
+                "@@ -1,2 +1,2 @@\n"
+                " def add(a, b):\n"
+                "-    return a - b\n"
+                "+    return a + b\n"
+            )
+            patched_report = self.vm.verify(
+                ws,
+                "python3 -m unittest -v",
+                patch_text=fix_patch,
+                timeout_ms=15000,
+            )
+            self.assertEqual(patched_report.status, "PASS", patched_report.to_markdown())
+            self.assertEqual((ws / "calc.py").read_text(), buggy_src)
+
 
 if __name__ == "__main__":
     unittest.main()

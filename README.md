@@ -38,6 +38,15 @@ python3 scripts/build_guest_assets.py \
   --report-junit report.xml
 ```
 
+Verify a proposed patch inside the microVM without modifying the host repo:
+
+```bash
+./build/verivm run \
+  --workspace ./my_repo \
+  --patch ./proposed.patch \
+  --cmd "python3 -m unittest -v"
+```
+
 `verivm run` auto-detects the guest kernel, `initrd.img`, and `rootfs.ext4` from `VERIVM_ASSETS_DIR`, `<exe_dir>/assets`, or `~/.cache/verivm/assets` unless overridden with `--kernel`, `--initrd`, or `--rootfs`.
 
 ## Python SDK & MCP Server

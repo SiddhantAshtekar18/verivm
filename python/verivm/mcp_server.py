@@ -23,6 +23,7 @@ TOOLS_SPEC = [
             "properties": {
                 "workspace": {"type": "string", "description": "Path to workspace directory on host"},
                 "command": {"type": "string", "description": "Shell command to run inside microVM"},
+                "patch": {"type": "string", "description": "Optional unified diff/patch applied only inside sandbox"},
                 "timeout_ms": {"type": "integer", "description": "Execution timeout in ms", "default": 15000},
                 "memory_mb": {"type": "integer", "description": "Guest memory in MiB", "default": 256},
                 "cpus": {"type": "integer", "description": "Guest vCPU count", "default": 1},
@@ -107,6 +108,7 @@ class VeriVmMcpServer:
             report = self.vm.verify(
                 workspace=args["workspace"],
                 command=args["command"],
+                patch_text=args.get("patch"),
                 timeout_ms=args.get("timeout_ms"),
                 memory_mb=args.get("memory_mb"),
                 cpus=args.get("cpus"),
