@@ -54,6 +54,7 @@ void print_usage() {
               << "  verivm run --workspace <dir> --cmd <command> [options]\n\n"
               << "options:\n"
               << "  --workspace <dir>       target directory to test\n"
+              << "  --patch <file>          apply unified diff only inside sandbox copy\n"
               << "  --cmd <command>         shell command executed inside microVM\n"
               << "  --kernel <path>         guest vmlinuz (auto-detected if omitted)\n"
               << "  --initrd <path>         guest initrd.img (auto-detected if omitted)\n"
@@ -122,6 +123,8 @@ int main(int argc, char* argv[]) {
         const std::string arg = argv[i];
         if (arg == "--workspace") {
             cfg.workspace_path = next_val(i, "--workspace");
+        } else if (arg == "--patch") {
+            cfg.patch_path = next_val(i, "--patch");
         } else if (arg == "--cmd") {
             cfg.command = next_val(i, "--cmd");
         } else if (arg == "--kernel") {

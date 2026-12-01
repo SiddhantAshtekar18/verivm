@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -57,6 +58,78 @@ bool should_ignore_relative_path(const std::string& rel_path,
         }
     }
     return false;
+}
+
+bool apply_patch_to_stage(const fs::path& stage,
+                          const std::string& patch_path,
+                          std::string& err) {
+    std::error_code ec;
+    const fs::path abs_patch = fs::weakly_canonical(patch_path, ec);
+    if (ec || !fs::is_regular_file(abs_patch, ec)) {
+        err = "patch file not found: " + patch_path;
+        return false;
+    }
+
+    int err_pipe[2] = {-1, -1};
+    if (::pipe(err_pipe) != 0) {
+        err = std::string("failed to create pipe for git apply: ") + std::strerror(errno);
+        return false;
+    }
+
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        err = std::string("failed to fork git apply: ") + std::strerror(errno);
+        return false;
+    }
+
+    if (pid == 0) {
+        ::dup2(err_pipe[1], STDOUT_FILENO);
+        ::dup2(err_pipe[1], STDERR_FILENO);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+
+        if (::chdir(stage.c_str()) != 0) {
+            ::_exit(126);
+        }
+        // Keep git apply strictly confined to the non-git staging directory.
+        const std::string ceiling = stage.parent_path().string();
+        ::setenv("GIT_CEILING_DIRECTORIES", ceiling.c_str(), 1);
+
+        const char* argv[] = {
+            "git",
+            "apply",
+            "--whitespace=nowarn",
+            abs_patch.c_str(),
+            nullptr,
+        };
+        ::execvp("git", const_cast<char* const*>(argv));
+        ::_exit(127);
+    }
+
+    ::close(err_pipe[1]);
+    std::string output;
+    char buf[1024];
+    for (;;) {
+        const ssize_t n = ::read(err_pipe[0], buf, sizeof(buf));
+        if (n > 0) {
+            output.append(buf, static_cast<std::size_t>(n));
+        } else if (n == 0 || errno != EINTR) {
+            break;
+        }
+    }
+    ::close(err_pipe[0]);
+
+    int status = 0;
+    if (::waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
+            output.pop_back();
+        }
+        err = output.empty() ? "git apply failed" : ("git apply failed: " + output);
+        return false;
+    }
+    return true;
 }
 
 bool prepare_workspace_disk(const RunConfig& config,
@@ -118,6 +191,22 @@ bool prepare_workspace_disk(const RunConfig& config,
             fs::create_directories(dst.parent_path(), ec);
             fs::copy_file(it->path(), dst, fs::copy_options::overwrite_existing, ec);
             if (!ec) {
+                out.staged_bytes += it->file_size(ec);
+                ++out.staged_files;
+            }
+        }
+    }
+
+    if (!config.patch_path.empty()) {
+        if (!apply_patch_to_stage(stage, config.patch_path, err)) {
+            return false;
+        }
+        out.staged_bytes = 0;
+        out.staged_files = 0;
+        for (fs::recursive_directory_iterator it(stage, fs::directory_options::skip_permission_denied, ec), end;
+             it != end;
+             it.increment(ec)) {
+            if (!ec && it->is_regular_file(ec)) {
                 out.staged_bytes += it->file_size(ec);
                 ++out.staged_files;
             }

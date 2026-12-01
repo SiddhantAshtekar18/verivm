@@ -130,12 +130,17 @@ class MicroVM:
         workspace: str | Path,
         command: str,
         *,
+        patch_path: str | Path | None = None,
+        patch_text: str | None = None,
         env: dict[str, str] | None = None,
         timeout_ms: int | None = None,
         cpus: int | None = None,
         memory_mb: int | None = None,
         allow_network: bool | None = None,
     ) -> VerificationReport:
+        if patch_path is not None and patch_text is not None:
+            raise ValueError("pass either patch_path or patch_text, not both")
+
         ws_path = Path(workspace).resolve()
         merged_env = dict(self.default_env)
         if env:
@@ -145,6 +150,11 @@ class MicroVM:
             rep_json = Path(tmp) / "report.json"
             rep_md = Path(tmp) / "report.md"
             rep_junit = Path(tmp) / "report.xml"
+
+            effective_patch: Path | None = Path(patch_path).resolve() if patch_path is not None else None
+            if patch_text is not None:
+                effective_patch = Path(tmp) / "changes.patch"
+                effective_patch.write_text(patch_text, encoding="utf-8")
 
             cmd = [
                 str(self.config.verivm_bin),
@@ -176,6 +186,8 @@ class MicroVM:
                 "--report-junit",
                 str(rep_junit),
             ]
+            if effective_patch is not None:
+                cmd.extend(["--patch", str(effective_patch)])
             if allow_network if allow_network is not None else self.config.allow_network:
                 cmd.append("--allow-network")
             for k, v in merged_env.items():
