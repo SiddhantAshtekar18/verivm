@@ -78,7 +78,15 @@ Run a freestanding C++20 slice directly inside `/dev/kvm` with `0xE9`/`0xEA`/`0x
   --report-json -
 ```
 
-Or run a precompiled freestanding ELF binary (`--bin slice.elf`) to skip compilation overhead cleanly under ~1 ms inside KVM.
+Or run a precompiled freestanding ELF/flat binary (`--bin slice.elf`) with `--mem-kb 128` (`128 KiB` guest floor) and warm snapshot reset (`--repeat 100`), or use the zero-C++-stdlib static `verivm-nano` binary (`~1.65 MiB` host MaxRSS):
+
+```bash
+# Full C++ CLI with 128 KiB guest RAM & 100 warm clean resets (~41 us/run):
+./build/verivm slice --bin slice.bin --mem-kb 128 --repeat 100 --report-json -
+
+# Zero-C++-runtime static floor runner (~1.65 MiB total host+guest MaxRSS):
+./build/verivm-nano --bin slice.bin --input "VERIVM" --mem-kb 128 --repeat 1000
+```
 
 ## Python SDK & MCP Server
 
@@ -99,15 +107,17 @@ Start the stdio MCP server (`verify_code_in_microvm`, `verify_slice_in_kvm`, `mi
 PYTHONPATH=python python3 -m verivm.mcp_server --build-dir ./build
 ```
 
-## Performance (Cold MicroVM vs Hardware KVM Slice)
+## Performance & Memory Floor (QEMU MicroVM vs Hardware KVM Slice)
 
-Measured on Linux KVM (`7.3.6-arch1-2` host kernel, `QEMU 11.1.3 -M microvm`) using [scripts/benchmark.py](scripts/benchmark.py) and `verivm slice --bin`:
+Measured on Linux KVM (`7.3.6-arch1-2` host kernel, `QEMU 11.1.3 -M microvm` with `qboot.rom`) using [scripts/benchmark.py](scripts/benchmark.py) and `posix_spawn` + `wait4`:
 
-| Mode & Workload | Guest/Slice Setup (median) | Execution Time (median) | End-to-End CLI Wall (median) |
-| :--- | ---: | ---: | ---: |
-| `verivm slice --bin math_slice.elf` (10 runs) | **0.64 ms** (`644 us`) | **0.38 ms** (`381 us`) | **14.5 ms** (`1.04 ms` VM slice total) |
-| `verivm run` — `true` (5 cold QEMU runs) | 180.0 ms | 3.0 ms | 453.1 ms (`448.0 ms` VM wall) |
-| `verivm run` — `unittest discover` (5 cold QEMU runs) | 180.0 ms | 278.0 ms | 723.3 ms (`718.0 ms` VM wall) |
+| Mode & Workload | Guest RAM Floor | Host MaxRSS | Guest/Slice Setup (median) | Execution Time (median) | End-to-End Cold / Batch |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `verivm-nano` — 56B asm warm reset (`--repeat 1000`) | **128 KiB** | **~1.65 MiB** (`1,692 KB`) | **0.37 ms** (`368 us`) | **40 us** | **41.9 ms** (1,000 runs total) |
+| `verivm-nano` — 56B asm single cold shot | **128 KiB** | **~1.65 MiB** (`1,624–1,692 KB`) | **~0.37 ms** | **~0.15 ms** | **9.5–18.3 ms** (incl. kernel `vm_fd` SRCU close) |
+| `verivm slice` — 56B asm (`--mem-kb 128 --repeat 100`) | **128 KiB** | **~4.98 MiB** (`5,096 KB`) | 6 us (warm) | **41 us** | **5.10 ms** (100 runs total; `12.7 ms` single CLI) |
+| `verivm run` — `true` (5 cold QEMU `qboot` runs) | 128–256 MiB | — | 170.0 ms | 3.0 ms | 456.7 ms (`451.0 ms` VM wall) |
+| `verivm run` — `unittest discover` (`--mem-mb 128` min floor) | 128 MiB | **~183.5 MiB** (`187,928 KB`) | 180.0 ms | 324.0 ms | 792.0 ms (742.8 ms @ 256 MiB) |
 
 Run locally:
 

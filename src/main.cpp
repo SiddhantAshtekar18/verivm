@@ -5,6 +5,7 @@
 #include "verivm/types.hpp"
 #include "verivm/workspace.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -83,6 +84,8 @@ void print_usage() {
               << "  --input <text>          input bytes passed via (RDI, RSI)\n"
               << "  --include <dir>         include dir for slice_guest.h\n"
               << "  --mem-mb <n>            guest memory in MiB (default: 8)\n"
+              << "  --mem-kb <n>            guest memory in KiB (min: 128, overrides --mem-mb)\n"
+              << "  --repeat <n>            run N isolated warm resets on one KVM VM\n"
               << "  --timeout-ms <n>        execution timeout in ms (default: 2000)\n";
 }
 
@@ -186,6 +189,7 @@ int handle_slice_command(int argc, char* argv[]) {
     verivm::SliceConfig sc;
     sc.memory_mb = 8;
     sc.timeout_ms = 2000;
+    std::uint32_t repeat = 1;
 
     auto next_val = [&](int& idx, const char* flag) -> std::string {
         if (idx + 1 >= argc) {
@@ -206,7 +210,11 @@ int handle_slice_command(int argc, char* argv[]) {
         } else if (arg == "--input") {
             input_text = next_val(i, "--input");
         } else if (arg == "--mem-mb") {
-            if (!parse_u32_flag("--mem-mb", next_val(i, "--mem-mb"), 4, sc.memory_mb)) return 2;
+            if (!parse_u32_flag("--mem-mb", next_val(i, "--mem-mb"), 1, sc.memory_mb)) return 2;
+        } else if (arg == "--mem-kb") {
+            if (!parse_u32_flag("--mem-kb", next_val(i, "--mem-kb"), 128, sc.memory_kb)) return 2;
+        } else if (arg == "--repeat") {
+            if (!parse_u32_flag("--repeat", next_val(i, "--repeat"), 1, repeat)) return 2;
         } else if (arg == "--timeout-ms") {
             if (!parse_u32_flag("--timeout-ms", next_val(i, "--timeout-ms"), 1, sc.timeout_ms)) return 2;
         } else if (arg == "--max-output-kb") {
@@ -235,7 +243,7 @@ int handle_slice_command(int argc, char* argv[]) {
     verivm::RunConfig cfg;
     cfg.workspace_path = src_path.empty() ? bin_path : src_path;
     cfg.command = cfg.workspace_path;
-    cfg.memory_mb = sc.memory_mb;
+    cfg.memory_mb = sc.memory_kb > 0 ? std::max(1U, (sc.memory_kb + 512U) / 1024U) : sc.memory_mb;
     cfg.timeout_ms = sc.timeout_ms;
 
     verivm::ExecutionResult exec;
@@ -251,7 +259,27 @@ int handle_slice_command(int argc, char* argv[]) {
     }
 
     verivm::KvmSliceBackend backend;
-    const verivm::SliceResult sr = backend.run_slice(sc);
+    verivm::SliceResult sr;
+    std::uint64_t batch_total_us = 0;
+    std::vector<std::uint64_t> warm_exec_us;
+    if (repeat <= 1U) {
+        sr = backend.run_slice(sc);
+        batch_total_us = sr.total_us;
+    } else {
+        std::vector<std::vector<std::uint8_t>> inputs(repeat, sc.input_bytes);
+        const auto batch = backend.run_slice_batch(sc, inputs);
+        sr = batch.back();
+        for (const auto& item : batch) {
+            batch_total_us += item.total_us;
+            if (!item.vm_started || item.timed_out || item.faulted || item.exit_code != 0) {
+                sr = item;
+                break;
+            }
+        }
+        for (std::size_t idx = 1; idx < batch.size(); ++idx) {
+            warm_exec_us.push_back(batch[idx].total_us);
+        }
+    }
     exec.vm_started = sr.vm_started;
     exec.timed_out = sr.timed_out;
     exec.exit_code = sr.exit_code;
@@ -264,23 +292,37 @@ int handle_slice_command(int argc, char* argv[]) {
     exec.internal_error = sr.internal_error;
     exec.metrics.vm_boot_wall_ms = (sr.setup_us + 500ULL) / 1000ULL;
     exec.metrics.command_duration_ms = (sr.exec_us + 500ULL) / 1000ULL;
-    exec.metrics.total_wall_ms = (sr.total_us + 500ULL) / 1000ULL;
+    exec.metrics.total_wall_ms = (batch_total_us + 500ULL) / 1000ULL;
 
     const auto rep = verivm::build_report(cfg, backend.name(), exec);
-    const nlohmann::json slice_metrics = {
+    nlohmann::json slice_metrics = {
         {"setup_us", sr.setup_us},
         {"exec_us", sr.exec_us},
         {"total_us", sr.total_us},
         {"kvm_exits", sr.kvm_exits},
         {"guest_mem_bytes", sr.guest_mem_bytes},
         {"faulted", sr.faulted},
+        {"repeat_runs", repeat},
+        {"batch_total_us", batch_total_us},
     };
-    const std::string extra_md =
+    std::string extra_md =
         "## Hardware Slice Microsecond Telemetry\n"
         "- **Setup:** " + std::to_string(sr.setup_us) + " us\n"
         "- **Execution:** " + std::to_string(sr.exec_us) + " us\n"
         "- **Total:** " + std::to_string(sr.total_us) + " us\n"
         "- **KVM Exits:** " + std::to_string(sr.kvm_exits) + "\n";
+    if (!warm_exec_us.empty()) {
+        std::sort(warm_exec_us.begin(), warm_exec_us.end());
+        const auto warm_min = warm_exec_us.front();
+        const auto warm_med = warm_exec_us[warm_exec_us.size() / 2];
+        const auto warm_max = warm_exec_us.back();
+        slice_metrics["warm_min_us"] = warm_min;
+        slice_metrics["warm_median_us"] = warm_med;
+        slice_metrics["warm_max_us"] = warm_max;
+        extra_md += "- **Warm Reset (n=" + std::to_string(repeat - 1U) + "):** min=" +
+                    std::to_string(warm_min) + " us, median=" + std::to_string(warm_med) +
+                    " us, max=" + std::to_string(warm_max) + " us\n";
+    }
     return emit_report_and_exit(rep, json_path, md_path, junit_path, &slice_metrics, extra_md);
 }
 

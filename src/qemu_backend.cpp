@@ -167,10 +167,12 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
         "-serial", "stdio",
     };
 
-    constexpr const char* kQbootPath = "/usr/share/qemu/bios-microvm.bin";
-    if (fs::is_regular_file(kQbootPath, ec)) {
-        argv_storage.push_back("-bios");
-        argv_storage.push_back(kQbootPath);
+    for (const char* fw : {"/usr/share/qemu/qboot.rom", "/usr/share/qemu/bios-microvm.bin"}) {
+        if (fs::is_regular_file(fw, ec)) {
+            argv_storage.push_back("-bios");
+            argv_storage.push_back(fw);
+            break;
+        }
     }
 
     argv_storage.insert(argv_storage.end(), {

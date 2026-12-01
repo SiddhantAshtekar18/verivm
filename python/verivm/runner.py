@@ -161,7 +161,9 @@ class MicroVM:
         *,
         input_text: str = "",
         mem_mb: int = 8,
+        mem_kb: int | None = None,
         timeout_ms: int = 2000,
+        repeat: int = 1,
         is_binary: bool | None = None,
     ) -> VerificationReport:
         target = Path(src_or_bin).resolve()
@@ -185,6 +187,10 @@ class MicroVM:
             "--max-output-kb",
             str(self.config.max_output_kb),
         ]
+        if mem_kb is not None:
+            cmd.extend(["--mem-kb", str(mem_kb)])
+        if repeat > 1:
+            cmd.extend(["--repeat", str(repeat)])
         return self._run_report_cmd(cmd)
 
     def verify(

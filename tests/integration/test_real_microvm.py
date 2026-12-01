@@ -292,6 +292,35 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
         self.assertFalse(call_resp["result"]["isError"], call_resp)
         self.assertIn("input_sum=267", call_resp["result"]["content"][0]["text"])
 
+    def test_nano_floor_128kib_and_warm_batch(self) -> None:
+        report = self.vm.verify_slice(
+            REPO_ROOT / "examples" / "slice_sample" / "math_slice.cpp",
+            input_text="ABC",
+            mem_kb=128,
+            repeat=10,
+        )
+        self.assertEqual(report.status, "PASS", report.to_markdown())
+        self.assertEqual(report.slice_metrics["guest_mem_bytes"], 128 * 1024)
+        self.assertEqual(report.slice_metrics["repeat_runs"], 10)
+        self.assertLess(report.slice_metrics["warm_median_us"], 5000)
+
+        nano_bin = self.build_dir / "verivm-nano"
+        if not nano_bin.exists():
+            self.skipTest("verivm-nano binary not built")
+        with tempfile.TemporaryDirectory(prefix="verivm-nano-") as tmp:
+            flat = Path(tmp) / "ok.bin"
+            # mov al, 'O'; out 0xE9, al; mov al, 'K'; out 0xE9, al; xor eax, eax; ret
+            flat.write_bytes(b"\xB0\x4F\xE6\xE9\xB0\x4B\xE6\xE9\x31\xC0\xC3")
+            proc = subprocess.run(
+                [str(nano_bin), "--bin", str(flat), "--mem-kb", "128", "--repeat", "20"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "OK")
+            self.assertIn("mem_kb=128", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

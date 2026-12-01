@@ -4,22 +4,20 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <elf.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <linux/kvm.h>
 #include <memory>
-#include <mutex>
-#include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
-#include <thread>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -46,17 +44,96 @@ constexpr std::uint16_t kPortStdout = 0xE9;
 constexpr std::uint16_t kPortStderr = 0xEA;
 constexpr std::uint16_t kPortExit = 0xF4;
 
-void sigusr1_noop(int) {}
+thread_local struct kvm_run* tl_slice_run = nullptr;
+thread_local volatile sig_atomic_t tl_slice_timed_out = 0;
+
+void sigusr1_timeout_handler(int) {
+    tl_slice_timed_out = 1;
+    struct kvm_run* run = tl_slice_run;
+    if (run != nullptr) {
+        __atomic_store_n(&run->immediate_exit, 1, __ATOMIC_RELEASE);
+    }
+}
 
 void ensure_sigusr1_handler() {
-    static std::once_flag once;
-    std::call_once(once, []() {
+    static std::atomic<int> state{0};
+    if (state.load(std::memory_order_acquire) == 2) {
+        return;
+    }
+    int expected = 0;
+    if (state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
         struct sigaction sa {};
-        sa.sa_handler = sigusr1_noop;
+        sa.sa_handler = sigusr1_timeout_handler;
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = 0;  // No SA_RESTART so KVM_RUN breaks immediately with EINTR.
         ::sigaction(SIGUSR1, &sa, nullptr);
-    });
+        state.store(2, std::memory_order_release);
+    } else {
+        while (state.load(std::memory_order_acquire) != 2) {
+        }
+    }
+}
+
+class ScopedSliceTimer {
+public:
+    ScopedSliceTimer(struct kvm_run* run, std::uint32_t timeout_ms) {
+        ensure_sigusr1_handler();
+        tl_slice_run = run;
+        tl_slice_timed_out = 0;
+        __atomic_store_n(&run->immediate_exit, 0, __ATOMIC_RELEASE);
+
+        struct sigevent sev {};
+        sev.sigev_notify = SIGEV_THREAD_ID;
+        sev.sigev_signo = SIGUSR1;
+#if defined(sigev_notify_thread_id)
+        sev.sigev_notify_thread_id = static_cast<pid_t>(::syscall(SYS_gettid));
+#else
+        sev._sigev_un._tid = static_cast<pid_t>(::syscall(SYS_gettid));
+#endif
+        if (::timer_create(CLOCK_MONOTONIC, &sev, &timer_) == 0) {
+            created_ = true;
+            const std::uint32_t ms = std::max(1U, timeout_ms);
+            struct itimerspec its {};
+            its.it_value.tv_sec = static_cast<time_t>(ms / 1000U);
+            its.it_value.tv_nsec = static_cast<long>((ms % 1000U) * 1000000UL);
+            ::timer_settime(timer_, 0, &its, nullptr);
+        }
+    }
+
+    ~ScopedSliceTimer() {
+        if (created_) {
+            struct itimerspec off {};
+            ::timer_settime(timer_, 0, &off, nullptr);
+            tl_slice_run = nullptr;
+            ::timer_delete(timer_);
+        } else {
+            tl_slice_run = nullptr;
+        }
+    }
+
+    ScopedSliceTimer(const ScopedSliceTimer&) = delete;
+    ScopedSliceTimer& operator=(const ScopedSliceTimer&) = delete;
+
+private:
+    timer_t timer_{};
+    bool created_ = false;
+};
+
+std::uint64_t stack_reserve_bytes(std::uint64_t mem_bytes) {
+    return std::min<std::uint64_t>(65536ULL, std::max<std::uint64_t>(8192ULL, mem_bytes / 8ULL));
+}
+
+std::uint64_t resolve_slice_mem_bytes(const SliceConfig& config) {
+    const std::uint64_t kb =
+        config.memory_kb > 0
+            ? static_cast<std::uint64_t>(std::clamp(config.memory_kb, 128U, 512U * 1024U))
+            : static_cast<std::uint64_t>(std::clamp(config.memory_mb, 1U, 512U)) * 1024ULL;
+    if (kb <= 2048ULL) {
+        return ((kb + 3ULL) / 4ULL) * 4096ULL;
+    }
+    constexpr std::uint64_t kTwoMb = 2ULL * 1024ULL * 1024ULL;
+    const std::uint64_t raw = kb * 1024ULL;
+    return ((raw + kTwoMb - 1ULL) / kTwoMb) * kTwoMb;
 }
 
 struct ScopedFd {
@@ -129,7 +206,8 @@ bool load_payload_into_guest(const std::vector<std::uint8_t>& bytes,
                         bytes[0] == ELFMAG0 && bytes[1] == ELFMAG1 &&
                         bytes[2] == ELFMAG2 && bytes[3] == ELFMAG3;
     if (!is_elf) {
-        if (kFlatLoadAddr + bytes.size() >= guest_mem_size - 4096ULL) {
+        const std::uint64_t reserve = stack_reserve_bytes(guest_mem_size);
+        if (kFlatLoadAddr + bytes.size() >= guest_mem_size - reserve) {
             err = "flat binary payload exceeds guest slice memory";
             return false;
         }
@@ -149,6 +227,7 @@ bool load_payload_into_guest(const std::vector<std::uint8_t>& bytes,
         return false;
     }
 
+    const std::uint64_t reserve = stack_reserve_bytes(guest_mem_size);
     max_end_addr = kMinPayloadAddr;
     bool loaded_any = false;
     for (std::uint16_t i = 0; i < ehdr->e_phnum; ++i) {
@@ -162,7 +241,7 @@ bool load_payload_into_guest(const std::vector<std::uint8_t>& bytes,
             return false;
         }
         if (ph->p_vaddr < kMinPayloadAddr ||
-            ph->p_vaddr + ph->p_memsz >= guest_mem_size - 65536ULL) {
+            ph->p_vaddr + ph->p_memsz >= guest_mem_size - reserve) {
             err = "ELF segment address outside guest slice bounds";
             return false;
         }
@@ -191,10 +270,12 @@ void setup_identity_page_tables(std::uint8_t* guest_mem, std::uint64_t guest_mem
     pml4[0] = kPdptAddr | kPtePresent | kPteWrite;
     pdpt[0] = kPdAddr | kPtePresent | kPteWrite;
 
-    // First 2 MiB uses 4 KiB pages so page 0 (0x0..0xFFF) remains unmapped as a NULL guard page.
+    // First <= 2 MiB uses 4 KiB pages so page 0 remains an unmapped NULL guard page,
+    // and accesses past configured guest_mem_size fault cleanly.
     pd[0] = kPt0Addr | kPtePresent | kPteWrite;
     pt0[0] = 0;  // Unmapped guard page
-    for (std::uint64_t i = 1; i < 512; ++i) {
+    const std::uint64_t pages_4k = std::min<std::uint64_t>(512ULL, guest_mem_size / 4096ULL);
+    for (std::uint64_t i = 1; i < pages_4k; ++i) {
         pt0[i] = (i * 4096ULL) | kPtePresent | kPteWrite;
     }
 
@@ -204,12 +285,30 @@ void setup_identity_page_tables(std::uint8_t* guest_mem, std::uint64_t guest_mem
     }
 
     auto* gdt = reinterpret_cast<std::uint64_t*>(guest_mem + kGdtAddr);
-    gdt[0] = 0ULL;                 // Null descriptor (0x00)
+    gdt[0] = 0ULL;                  // Null descriptor (0x00)
     gdt[1] = 0x00AF9A000000FFFFULL; // 64-bit code segment (0x08)
-    gdt[2] = 0x00CF92000000FFFFULL; // 64-bit data segment (0x10)
+    gdt[2] = 0x00AF92000000FFFFULL; // 64-bit data segment (0x10)
 }
 
 bool configure_vcpu_cpuid(int kvm_fd, int vcpu_fd, std::string& err) {
+    // Fast path: 4 minimal long-mode + SSE CPUID leaves on stack (0 heap allocations, no enumeration ioctl).
+    alignas(struct kvm_cpuid2) std::uint8_t fast_buf[
+        sizeof(struct kvm_cpuid2) + 4 * sizeof(struct kvm_cpuid_entry2)]{};
+    auto* fast = reinterpret_cast<struct kvm_cpuid2*>(fast_buf);
+    auto* entries = reinterpret_cast<struct kvm_cpuid_entry2*>(fast_buf + sizeof(struct kvm_cpuid2));
+    fast->nent = 4;
+    entries[0].function = 0x0;
+    entries[0].eax = 1;
+    entries[1].function = 0x1;
+    entries[1].edx = (1U << 0) | (1U << 6) | (1U << 24) | (1U << 25) | (1U << 26);  // FPU|PAE|FXSR|SSE|SSE2
+    entries[2].function = 0x80000000U;
+    entries[2].eax = 0x80000001U;
+    entries[3].function = 0x80000001U;
+    entries[3].edx = (1U << 29);  // LM
+    if (::ioctl(vcpu_fd, KVM_SET_CPUID2, fast) == 0) {
+        return true;
+    }
+
     for (std::uint32_t capacity = 128; capacity <= 1024; capacity *= 2) {
         const std::size_t bytes = sizeof(struct kvm_cpuid2) +
                                   static_cast<std::size_t>(capacity) * sizeof(struct kvm_cpuid_entry2);
@@ -388,204 +487,223 @@ bool compile_cpp_slice(const std::string& src_path,
     return read_file_bytes(elf_path.string(), out_elf, err);
 }
 
-SliceResult KvmSliceBackend::run_slice(const SliceConfig& config) const {
-    SliceResult res;
-    const auto t0 = std::chrono::steady_clock::now();
+namespace {
 
-    std::vector<std::uint8_t> payload_storage;
-    const std::vector<std::uint8_t>* payload_ptr = &config.payload_bytes;
-    if (payload_ptr->empty()) {
-        if (config.payload_path.empty()) {
-            res.internal_error = "no slice payload provided";
-            return res;
-        }
-        std::string err;
-        if (!read_file_bytes(config.payload_path, payload_storage, err)) {
-            res.internal_error = err;
-            return res;
-        }
-        payload_ptr = &payload_storage;
-    }
-
-    ScopedFd kvm_fd(::open("/dev/kvm", O_RDWR | O_CLOEXEC));
-    if (kvm_fd.fd < 0) {
-        res.internal_error = std::string("/dev/kvm open failed: ") + std::strerror(errno);
-        return res;
-    }
-
-    const int api_ver = ::ioctl(kvm_fd.fd, KVM_GET_API_VERSION, 0);
-    if (api_ver != KVM_API_VERSION) {
-        res.internal_error = "unsupported KVM API version";
-        return res;
-    }
-
-    const std::uint32_t clamped_mb = std::clamp(config.memory_mb, 4U, 512U);
-    const std::uint64_t mem_bytes = static_cast<std::uint64_t>(clamped_mb + (clamped_mb % 2U)) * 1024ULL * 1024ULL;
-    res.guest_mem_bytes = mem_bytes;
-
+struct PreparedSliceVm {
+    ScopedFd kvm_fd;
+    ScopedFd vm_fd;
+    ScopedFd vcpu_fd;
     ScopedMmap guest_mmap;
-    guest_mmap.size = static_cast<std::size_t>(mem_bytes);
-    guest_mmap.ptr = ::mmap(nullptr, guest_mmap.size, PROT_READ | PROT_WRITE,
-                            MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
-    if (guest_mmap.ptr == MAP_FAILED) {
-        res.internal_error = std::string("guest mmap failed: ") + std::strerror(errno);
-        return res;
+    ScopedMmap run_mmap;
+    struct kvm_run* run = nullptr;
+    struct kvm_sregs base_sregs {};
+    std::uint64_t mem_bytes = 0;
+    std::uint64_t entry_rip = 0;
+    std::uint64_t max_end_addr = 0;
+    std::uint64_t initial_rsp = 0;
+    std::vector<std::uint8_t> clean_prefix;
+};
+
+bool resolve_payload(const SliceConfig& config,
+                     std::vector<std::uint8_t>& storage,
+                     const std::vector<std::uint8_t>*& out_ptr,
+                     std::string& err) {
+    out_ptr = &config.payload_bytes;
+    if (!out_ptr->empty()) {
+        return true;
+    }
+    if (config.payload_path.empty()) {
+        err = "no slice payload provided";
+        return false;
+    }
+    if (!read_file_bytes(config.payload_path, storage, err)) {
+        return false;
+    }
+    out_ptr = &storage;
+    return true;
+}
+
+bool prepare_slice_vm(const SliceConfig& config,
+                      const std::vector<std::uint8_t>& payload,
+                      PreparedSliceVm& vm,
+                      std::string& err) {
+    vm.kvm_fd.fd = ::open("/dev/kvm", O_RDWR | O_CLOEXEC);
+    if (vm.kvm_fd.fd < 0) {
+        err = std::string("/dev/kvm open failed: ") + std::strerror(errno);
+        return false;
+    }
+    if (::ioctl(vm.kvm_fd.fd, KVM_GET_API_VERSION, 0) != KVM_API_VERSION) {
+        err = "unsupported KVM API version";
+        return false;
     }
 
-    ScopedFd vm_fd(::ioctl(kvm_fd.fd, KVM_CREATE_VM, 0));
-    if (vm_fd.fd < 0) {
-        res.internal_error = std::string("KVM_CREATE_VM failed: ") + std::strerror(errno);
-        return res;
+    vm.mem_bytes = resolve_slice_mem_bytes(config);
+    vm.guest_mmap.size = static_cast<std::size_t>(vm.mem_bytes);
+    vm.guest_mmap.ptr = ::mmap(nullptr, vm.guest_mmap.size, PROT_READ | PROT_WRITE,
+                               MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+    if (vm.guest_mmap.ptr == MAP_FAILED) {
+        err = std::string("guest mmap failed: ") + std::strerror(errno);
+        return false;
     }
 
-    auto* guest_mem = static_cast<std::uint8_t*>(guest_mmap.ptr);
-    setup_identity_page_tables(guest_mem, mem_bytes);
+    vm.vm_fd.fd = ::ioctl(vm.kvm_fd.fd, KVM_CREATE_VM, 0);
+    if (vm.vm_fd.fd < 0) {
+        err = std::string("KVM_CREATE_VM failed: ") + std::strerror(errno);
+        return false;
+    }
 
-    auto* gdt = reinterpret_cast<std::uint64_t*>(guest_mem + kGdtAddr);
-    gdt[0] = 0x0000000000000000ULL;
-    gdt[1] = 0x00AF9A000000FFFFULL;  // 0x08: 64-bit code
-    gdt[2] = 0x00AF92000000FFFFULL;  // 0x10: 64-bit data
+    auto* guest_mem = static_cast<std::uint8_t*>(vm.guest_mmap.ptr);
+    setup_identity_page_tables(guest_mem, vm.mem_bytes);
 
     // Return trampoline at 0x6000: `outl %eax, $0xF4` (E7 F4) followed by `hlt` (F4).
     guest_mem[kReturnTrampolineAddr + 0] = 0xE7;
     guest_mem[kReturnTrampolineAddr + 1] = 0xF4;
     guest_mem[kReturnTrampolineAddr + 2] = 0xF4;
 
-    std::uint64_t entry_rip = 0;
-    std::uint64_t max_end_addr = 0;
-    std::string load_err;
-    if (!load_payload_into_guest(*payload_ptr, guest_mem, mem_bytes, entry_rip, max_end_addr, load_err)) {
-        res.internal_error = load_err;
-        return res;
+    if (!load_payload_into_guest(payload, guest_mem, vm.mem_bytes, vm.entry_rip, vm.max_end_addr, err)) {
+        return false;
     }
-
-    std::uint64_t input_addr = 0;
-    const std::uint64_t input_len = config.input_bytes.size();
-    if (input_len > 0) {
-        input_addr = (max_end_addr + 4095ULL) & ~4095ULL;
-        if (input_addr + input_len >= mem_bytes - 65536ULL) {
-            res.internal_error = "input payload exceeds guest slice memory";
-            return res;
-        }
-        std::memcpy(guest_mem + input_addr, config.input_bytes.data(), input_len);
-    }
-
-    const std::uint64_t initial_rsp = mem_bytes - 16ULL;
-    *reinterpret_cast<std::uint64_t*>(guest_mem + initial_rsp) = kReturnTrampolineAddr;
+    vm.initial_rsp = vm.mem_bytes - 16ULL;
 
     struct kvm_userspace_memory_region region {};
     region.slot = 0;
     region.guest_phys_addr = 0;
-    region.memory_size = mem_bytes;
+    region.memory_size = vm.mem_bytes;
     region.userspace_addr = reinterpret_cast<std::uint64_t>(guest_mem);
-    if (::ioctl(vm_fd.fd, KVM_SET_USER_MEMORY_REGION, &region) < 0) {
-        res.internal_error = std::string("KVM_SET_USER_MEMORY_REGION failed: ") + std::strerror(errno);
-        return res;
+    if (::ioctl(vm.vm_fd.fd, KVM_SET_USER_MEMORY_REGION, &region) < 0) {
+        err = std::string("KVM_SET_USER_MEMORY_REGION failed: ") + std::strerror(errno);
+        return false;
     }
 
-    ScopedFd vcpu_fd(::ioctl(vm_fd.fd, KVM_CREATE_VCPU, 0));
-    if (vcpu_fd.fd < 0) {
-        res.internal_error = std::string("KVM_CREATE_VCPU failed: ") + std::strerror(errno);
-        return res;
+    vm.vcpu_fd.fd = ::ioctl(vm.vm_fd.fd, KVM_CREATE_VCPU, 0);
+    if (vm.vcpu_fd.fd < 0) {
+        err = std::string("KVM_CREATE_VCPU failed: ") + std::strerror(errno);
+        return false;
     }
 
-    const int vcpu_mmap_size = ::ioctl(kvm_fd.fd, KVM_GET_VCPU_MMAP_SIZE, 0);
+    const int vcpu_mmap_size = ::ioctl(vm.kvm_fd.fd, KVM_GET_VCPU_MMAP_SIZE, 0);
     if (vcpu_mmap_size <= 0) {
-        res.internal_error = "KVM_GET_VCPU_MMAP_SIZE failed";
-        return res;
+        err = "KVM_GET_VCPU_MMAP_SIZE failed";
+        return false;
     }
 
-    ScopedMmap run_mmap;
-    run_mmap.size = static_cast<std::size_t>(vcpu_mmap_size);
-    run_mmap.ptr = ::mmap(nullptr, run_mmap.size, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu_fd.fd, 0);
-    if (run_mmap.ptr == MAP_FAILED) {
-        res.internal_error = std::string("vcpu kvm_run mmap failed: ") + std::strerror(errno);
-        return res;
+    vm.run_mmap.size = static_cast<std::size_t>(vcpu_mmap_size);
+    vm.run_mmap.ptr = ::mmap(nullptr, vm.run_mmap.size, PROT_READ | PROT_WRITE, MAP_SHARED, vm.vcpu_fd.fd, 0);
+    if (vm.run_mmap.ptr == MAP_FAILED) {
+        err = std::string("vcpu kvm_run mmap failed: ") + std::strerror(errno);
+        return false;
     }
-    auto* run = static_cast<struct kvm_run*>(run_mmap.ptr);
+    vm.run = static_cast<struct kvm_run*>(vm.run_mmap.ptr);
 
-    if (!configure_vcpu_cpuid(kvm_fd.fd, vcpu_fd.fd, res.internal_error)) {
-        return res;
+    if (!configure_vcpu_cpuid(vm.kvm_fd.fd, vm.vcpu_fd.fd, err)) {
+        return false;
     }
 
-    struct kvm_sregs sregs {};
-    if (::ioctl(vcpu_fd.fd, KVM_GET_SREGS, &sregs) < 0) {
-        res.internal_error = "KVM_GET_SREGS failed";
-        return res;
+    if (::ioctl(vm.vcpu_fd.fd, KVM_GET_SREGS, &vm.base_sregs) < 0) {
+        err = "KVM_GET_SREGS failed";
+        return false;
     }
-    setup_long_mode_sregs(sregs);
-    if (::ioctl(vcpu_fd.fd, KVM_SET_SREGS, &sregs) < 0) {
-        res.internal_error = std::string("KVM_SET_SREGS failed: ") + std::strerror(errno);
-        return res;
+    setup_long_mode_sregs(vm.base_sregs);
+    if (::ioctl(vm.vcpu_fd.fd, KVM_SET_SREGS, &vm.base_sregs) < 0) {
+        err = std::string("KVM_SET_SREGS failed: ") + std::strerror(errno);
+        return false;
     }
+
+    return true;
+}
+
+void reset_slice_guest_memory(PreparedSliceVm& vm) {
+    auto* guest_mem = static_cast<std::uint8_t*>(vm.guest_mmap.ptr);
+    std::memcpy(guest_mem, vm.clean_prefix.data(), vm.clean_prefix.size());
+
+    const std::uint64_t end_addr = vm.clean_prefix.size();
+    const std::uint64_t span = vm.mem_bytes - end_addr;
+    if (span <= 2ULL * 1024ULL * 1024ULL) {
+        std::memset(guest_mem + end_addr, 0, span);
+        return;
+    }
+
+    const std::uint64_t reserve = stack_reserve_bytes(vm.mem_bytes);
+    const std::uint64_t hole_start = (end_addr + 4095ULL) & ~4095ULL;
+    const std::uint64_t hole_end = (vm.mem_bytes - reserve) & ~4095ULL;
+    if (hole_start > end_addr) {
+        std::memset(guest_mem + end_addr, 0, hole_start - end_addr);
+    }
+    if (hole_end > hole_start) {
+        ::madvise(guest_mem + hole_start, hole_end - hole_start, MADV_DONTNEED);
+    }
+    std::memset(guest_mem + hole_end, 0, vm.mem_bytes - hole_end);
+}
+
+SliceResult execute_slice_iteration(PreparedSliceVm& vm,
+                                    const std::vector<std::uint8_t>& input_bytes,
+                                    std::uint32_t timeout_ms,
+                                    std::uint32_t max_output_bytes,
+                                    std::uint64_t max_exits,
+                                    bool restore_clean,
+                                    std::uint64_t init_setup_us) {
+    SliceResult res;
+    res.guest_mem_bytes = vm.mem_bytes;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    auto* guest_mem = static_cast<std::uint8_t*>(vm.guest_mmap.ptr);
+    if (restore_clean) {
+        reset_slice_guest_memory(vm);
+        if (::ioctl(vm.vcpu_fd.fd, KVM_SET_SREGS, &vm.base_sregs) < 0) {
+            res.internal_error = std::string("KVM_SET_SREGS reset failed: ") + std::strerror(errno);
+            return res;
+        }
+    }
+
+    std::uint64_t input_addr = 0;
+    const std::uint64_t input_len = input_bytes.size();
+    const std::uint64_t reserve = stack_reserve_bytes(vm.mem_bytes);
+    if (input_len > 0) {
+        input_addr = (vm.max_end_addr + 4095ULL) & ~4095ULL;
+        if (input_addr + input_len >= vm.mem_bytes - reserve) {
+            res.internal_error = "input payload exceeds guest slice memory";
+            return res;
+        }
+        std::memcpy(guest_mem + input_addr, input_bytes.data(), input_len);
+    }
+
+    *reinterpret_cast<std::uint64_t*>(guest_mem + vm.initial_rsp) = kReturnTrampolineAddr;
 
     struct kvm_regs regs {};
-    regs.rip = entry_rip;
-    regs.rsp = initial_rsp;
+    regs.rip = vm.entry_rip;
+    regs.rsp = vm.initial_rsp;
     regs.rdi = input_addr;
     regs.rsi = input_len;
     regs.rflags = 0x2;
-    if (::ioctl(vcpu_fd.fd, KVM_SET_REGS, &regs) < 0) {
+    if (::ioctl(vm.vcpu_fd.fd, KVM_SET_REGS, &regs) < 0) {
         res.internal_error = "KVM_SET_REGS failed";
         return res;
     }
 
-    ensure_sigusr1_handler();
+    ScopedSliceTimer timer(vm.run, timeout_ms);
     const auto t_exec_start = std::chrono::steady_clock::now();
-    res.setup_us = static_cast<std::uint64_t>(
+    const auto iter_setup_us = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(t_exec_start - t0).count());
+    res.setup_us = restore_clean ? iter_setup_us : (init_setup_us + iter_setup_us);
     res.vm_started = true;
 
-    std::mutex mu;
-    std::condition_variable cv;
-    bool finished = false;
-    std::atomic<bool> timed_out_flag{false};
-    const pthread_t vcpu_tid = ::pthread_self();
-
-    std::thread watchdog([&]() {
-        std::unique_lock<std::mutex> lock(mu);
-        if (!cv.wait_for(lock, std::chrono::milliseconds(std::max(1U, config.timeout_ms)),
-                         [&]() { return finished; })) {
-            timed_out_flag.store(true, std::memory_order_release);
-            __atomic_store_n(&run->immediate_exit, 1, __ATOMIC_RELEASE);
-            ::pthread_kill(vcpu_tid, SIGUSR1);
-        }
-    });
-
-    struct WatchdogJoin {
-        std::mutex& mu;
-        std::condition_variable& cv;
-        bool& finished;
-        std::thread& t;
-        ~WatchdogJoin() {
-            {
-                std::lock_guard<std::mutex> lock(mu);
-                finished = true;
-            }
-            cv.notify_all();
-            if (t.joinable()) {
-                t.join();
-            }
-        }
-    } joiner{mu, cv, finished, watchdog};
-
     for (;;) {
-        if (timed_out_flag.load(std::memory_order_acquire)) {
+        if (tl_slice_timed_out != 0) {
             res.timed_out = true;
             res.exit_code = 124;
             break;
         }
-        if (res.kvm_exits >= config.max_exits) {
+        if (res.kvm_exits >= max_exits) {
             res.timed_out = true;
             res.exit_code = 124;
             res.internal_error = "exceeded maximum KVM exits budget";
             break;
         }
 
-        const int rc = ::ioctl(vcpu_fd.fd, KVM_RUN, 0);
+        const int rc = ::ioctl(vm.vcpu_fd.fd, KVM_RUN, 0);
         if (rc < 0) {
             if (errno == EINTR) {
-                if (timed_out_flag.load(std::memory_order_acquire)) {
+                if (tl_slice_timed_out != 0) {
                     res.timed_out = true;
                     res.exit_code = 124;
                     break;
@@ -599,20 +717,20 @@ SliceResult KvmSliceBackend::run_slice(const SliceConfig& config) const {
 
         ++res.kvm_exits;
 
-        if (run->exit_reason == KVM_EXIT_IO) {
-            const auto* io_data = reinterpret_cast<const std::uint8_t*>(run) + run->io.data_offset;
-            const std::size_t total_bytes = static_cast<std::size_t>(run->io.size) * run->io.count;
+        if (vm.run->exit_reason == KVM_EXIT_IO) {
+            const auto* io_data = reinterpret_cast<const std::uint8_t*>(vm.run) + vm.run->io.data_offset;
+            const std::size_t total_bytes = static_cast<std::size_t>(vm.run->io.size) * vm.run->io.count;
 
-            if (run->io.direction == KVM_EXIT_IO_OUT && run->io.port == kPortStdout) {
-                append_capped(res.stdout_text, io_data, total_bytes, config.max_output_bytes, res.stdout_truncated);
+            if (vm.run->io.direction == KVM_EXIT_IO_OUT && vm.run->io.port == kPortStdout) {
+                append_capped(res.stdout_text, io_data, total_bytes, max_output_bytes, res.stdout_truncated);
                 continue;
             }
-            if (run->io.direction == KVM_EXIT_IO_OUT && run->io.port == kPortStderr) {
-                append_capped(res.stderr_text, io_data, total_bytes, config.max_output_bytes, res.stderr_truncated);
+            if (vm.run->io.direction == KVM_EXIT_IO_OUT && vm.run->io.port == kPortStderr) {
+                append_capped(res.stderr_text, io_data, total_bytes, max_output_bytes, res.stderr_truncated);
                 continue;
             }
-            if (run->io.direction == KVM_EXIT_IO_OUT && run->io.port == kPortExit) {
-                if (run->io.size == 4 && run->io.count >= 1) {
+            if (vm.run->io.direction == KVM_EXIT_IO_OUT && vm.run->io.port == kPortExit) {
+                if (vm.run->io.size == 4 && vm.run->io.count >= 1) {
                     std::uint32_t code = 0;
                     std::memcpy(&code, io_data, sizeof(code));
                     res.exit_code = static_cast<int>(code);
@@ -624,32 +742,92 @@ SliceResult KvmSliceBackend::run_slice(const SliceConfig& config) const {
             continue;
         }
 
-        if (run->exit_reason == KVM_EXIT_HLT) {
+        if (vm.run->exit_reason == KVM_EXIT_HLT) {
             res.exit_code = 0;
             break;
         }
 
-        if (run->exit_reason == KVM_EXIT_SHUTDOWN ||
-            run->exit_reason == KVM_EXIT_FAIL_ENTRY ||
-            run->exit_reason == KVM_EXIT_INTERNAL_ERROR) {
+        if (vm.run->exit_reason == KVM_EXIT_SHUTDOWN ||
+            vm.run->exit_reason == KVM_EXIT_FAIL_ENTRY ||
+            vm.run->exit_reason == KVM_EXIT_INTERNAL_ERROR) {
             res.faulted = true;
             res.exit_code = 139;
             res.internal_error = "guest hardware fault / triple fault (KVM exit reason=" +
-                                 std::to_string(run->exit_reason) + ")";
+                                 std::to_string(vm.run->exit_reason) + ")";
             break;
         }
 
         res.faulted = true;
-        res.internal_error = "unexpected KVM exit reason=" + std::to_string(run->exit_reason);
+        res.internal_error = "unexpected KVM exit reason=" + std::to_string(vm.run->exit_reason);
         break;
     }
 
     const auto t_end = std::chrono::steady_clock::now();
     res.exec_us = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_exec_start).count());
-    res.total_us = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(t_end - t0).count());
+    res.total_us = res.setup_us + res.exec_us;
     return res;
+}
+
+}  // namespace
+
+SliceResult KvmSliceBackend::run_slice(const SliceConfig& config) const {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::uint8_t> payload_storage;
+    const std::vector<std::uint8_t>* payload_ptr = nullptr;
+    SliceResult fail;
+    if (!resolve_payload(config, payload_storage, payload_ptr, fail.internal_error)) {
+        return fail;
+    }
+
+    PreparedSliceVm vm;
+    if (!prepare_slice_vm(config, *payload_ptr, vm, fail.internal_error)) {
+        return fail;
+    }
+    const auto init_us = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+    return execute_slice_iteration(vm, config.input_bytes, config.timeout_ms,
+                                   config.max_output_bytes, config.max_exits, false, init_us);
+}
+
+std::vector<SliceResult> KvmSliceBackend::run_slice_batch(
+    const SliceConfig& base_config,
+    const std::vector<std::vector<std::uint8_t>>& inputs) const {
+    std::vector<SliceResult> results;
+    if (inputs.empty()) {
+        return results;
+    }
+    results.reserve(inputs.size());
+
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::uint8_t> payload_storage;
+    const std::vector<std::uint8_t>* payload_ptr = nullptr;
+    SliceResult fail;
+    if (!resolve_payload(base_config, payload_storage, payload_ptr, fail.internal_error)) {
+        results.resize(inputs.size(), fail);
+        return results;
+    }
+
+    PreparedSliceVm vm;
+    if (!prepare_slice_vm(base_config, *payload_ptr, vm, fail.internal_error)) {
+        results.resize(inputs.size(), fail);
+        return results;
+    }
+
+    if (inputs.size() > 1) {
+        const auto* guest_mem = static_cast<const std::uint8_t*>(vm.guest_mmap.ptr);
+        vm.clean_prefix.assign(guest_mem, guest_mem + vm.max_end_addr);
+    }
+
+    const auto init_us = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        results.push_back(execute_slice_iteration(
+            vm, inputs[i], base_config.timeout_ms, base_config.max_output_bytes,
+            base_config.max_exits, i > 0, i == 0 ? init_us : 0ULL));
+    }
+    return results;
 }
 
 ExecutionResult KvmSliceBackend::execute(const RunConfig& config,

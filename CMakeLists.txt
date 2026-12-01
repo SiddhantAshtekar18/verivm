@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(verivm VERSION 0.2.0 LANGUAGES CXX)
+project(verivm VERSION 0.2.0 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(VERIVM_SANITIZERS "Enable ASan and UBSan" OFF)
 option(VERIVM_BUILD_TESTS "Build C++ unit tests" ON)
@@ -40,6 +42,16 @@ else()
   target_link_options(verivm PRIVATE ${VERIVM_SAN_FLAGS})
 endif()
 
+# Ultra-minimal zero-C++-runtime KVM hardware slice runner (~1.7 MiB host RSS, 128 KiB guest floor).
+add_executable(verivm-nano src/nano_slice.c)
+target_compile_options(verivm-nano PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
+if(VERIVM_SANITIZERS)
+  target_link_options(verivm-nano PRIVATE ${VERIVM_SAN_FLAGS})
+else()
+  target_compile_options(verivm-nano PRIVATE -Os)
+  target_link_options(verivm-nano PRIVATE -static)
+endif()
+
 # Linked statically without sanitizers so it can boot as PID 1 inside initrd.img.
 add_executable(verivm-guest-agent src/guest/guest_init.cpp src/wire_protocol.cpp)
 target_include_directories(verivm-guest-agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -66,7 +78,7 @@ if(VERIVM_BUILD_TESTS)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS verivm verivm-guest-agent RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS verivm verivm-guest-agent verivm-nano RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS scripts/build_guest_assets.py DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/scripts)
 install(DIRECTORY python/verivm DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/python
   PATTERN "__pycache__" EXCLUDE

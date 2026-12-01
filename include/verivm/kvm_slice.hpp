@@ -13,6 +13,7 @@ struct SliceConfig {
     std::vector<std::uint8_t> payload_bytes;
     std::vector<std::uint8_t> input_bytes;
     std::uint32_t memory_mb = 8;
+    std::uint32_t memory_kb = 0;  // If non-zero, overrides memory_mb cleanly down to 128 KiB.
     std::uint32_t timeout_ms = 2000;
     std::uint32_t max_output_bytes = 1024 * 1024;
     std::uint64_t max_exits = 2000000;
@@ -44,6 +45,9 @@ class KvmSliceBackend final : public VmmBackend {
 public:
     [[nodiscard]] std::string name() const override { return "kvm-hardware-slice"; }
     [[nodiscard]] SliceResult run_slice(const SliceConfig& config) const;
+    [[nodiscard]] std::vector<SliceResult> run_slice_batch(
+        const SliceConfig& base_config,
+        const std::vector<std::vector<std::uint8_t>>& inputs) const;
     [[nodiscard]] ExecutionResult execute(const RunConfig& config,
                                           const std::string& workspace_disk_path) override;
 };

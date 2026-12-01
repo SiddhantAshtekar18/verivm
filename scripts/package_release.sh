@@ -19,7 +19,7 @@ cmake --build "$BUILD_DIR"
 ctest --test-dir "$BUILD_DIR" --output-on-failure
 
 cmake --install "$BUILD_DIR" --prefix "$STAGE_DIR"
-strip "$STAGE_DIR/bin/verivm" "$STAGE_DIR/bin/verivm-guest-agent"
+strip "$STAGE_DIR/bin/verivm" "$STAGE_DIR/bin/verivm-guest-agent" "$STAGE_DIR/bin/verivm-nano"
 
 tar -C "$OUT_DIR" -czf "$OUT_DIR/${PKG_NAME}.tar.gz" "$PKG_NAME"
 (cd "$OUT_DIR" && sha256sum "${PKG_NAME}.tar.gz" > SHA256SUMS.txt)

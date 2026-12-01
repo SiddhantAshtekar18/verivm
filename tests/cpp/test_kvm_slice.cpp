@@ -125,4 +125,44 @@ TEST(KvmSliceTest, TerminatesInfiniteLoopViaWatchdogTimeout) {
     EXPECT_LT(res.total_us, 1000000ULL);
 }
 
+TEST(KvmSliceTest, RunsMinimal128KiBSliceAndResetsDirtyMemoryAcrossBatch) {
+    if (!kvm_available()) {
+        GTEST_SKIP() << "/dev/kvm unavailable";
+    }
+
+    // Mutates guest memory at 0x14000 (above payload + input page) on every run:
+    //   mov ebx, 0x14000
+    //   mov eax, [rbx]
+    //   inc eax
+    //   mov [rbx], eax
+    //   ret  (returns updated counter via 0x6000 trampoline)
+    // Without clean memory restoration between batch runs, exit_code would increment (1, 2, 3...).
+    const std::vector<std::uint8_t> code = {
+        0xBB, 0x00, 0x40, 0x01, 0x00,
+        0x8B, 0x03,
+        0xFF, 0xC0,
+        0x89, 0x03,
+        0xC3,
+    };
+
+    verivm::KvmSliceBackend backend;
+    verivm::SliceConfig cfg;
+    cfg.payload_bytes = code;
+    cfg.memory_kb = 128;
+    cfg.timeout_ms = 500;
+
+    std::vector<std::vector<std::uint8_t>> inputs(5, {'x'});
+    const auto results = backend.run_slice_batch(cfg, inputs);
+    ASSERT_EQ(results.size(), 5U);
+    for (const auto& res : results) {
+        EXPECT_TRUE(res.vm_started) << res.internal_error;
+        EXPECT_FALSE(res.timed_out);
+        EXPECT_FALSE(res.faulted);
+        EXPECT_EQ(res.guest_mem_bytes, 128ULL * 1024ULL);
+        EXPECT_EQ(res.exit_code, 1);
+    }
+    // Warm snapshot reset iterations should avoid full VM setup cost.
+    EXPECT_LT(results.back().total_us, 5000ULL);
+}
+
 }  // namespace
