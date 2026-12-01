@@ -19,6 +19,8 @@ endif()
 add_library(verivm_core STATIC
   src/wire_protocol.cpp
   src/workspace.cpp
+  src/qemu_backend.cpp
+  src/report.cpp
 )
 target_include_directories(verivm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(verivm_core PUBLIC nlohmann_json::nlohmann_json)
@@ -43,6 +45,8 @@ if(VERIVM_BUILD_TESTS)
   add_executable(verivm_tests
     tests/cpp/test_wire_protocol.cpp
     tests/cpp/test_workspace.cpp
+    tests/cpp/test_qemu_backend.cpp
+    tests/cpp/test_report.cpp
   )
   target_link_libraries(verivm_tests PRIVATE verivm_core GTest::gtest_main)
   target_compile_options(verivm_tests PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
