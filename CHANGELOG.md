@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add `CMakeLists.txt` `install()` targets, static release build option (`-DVERIVM_STATIC=ON`), `scripts/package_release.sh`, and `.github/workflows/release.yml` to publish Linux x86_64 release tarballs with SHA-256 checksums.
 - Support ephemeral `--patch <file>` verification (`patch_text`/`patch_path` in Python SDK and `patch` in MCP `verify_code_in_microvm`) applied only inside the microVM staging copy.
 - Add JUnit XML report emission (`--report-junit` CLI flag, `report_to_junit_xml`, and `VerificationReport.to_junit_xml()`).
 - Auto-discover `initrd.img` and `rootfs.ext4` from `VERIVM_ASSETS_DIR`, `<exe_dir>/assets`, and `~/.cache/verivm/assets` (`--initrd` and `--rootfs` are now optional).

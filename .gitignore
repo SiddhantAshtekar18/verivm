@@ -1,5 +1,6 @@
 build/
 build-*/
+dist/
 *.ext4
 *.img
 *.sock
@@ -8,4 +9,5 @@ __pycache__/
 .pytest_cache/
 report.json
 report.md
+report.xml
 .DS_Store
