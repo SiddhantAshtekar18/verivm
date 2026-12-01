@@ -1,3 +1,4 @@
+#include "verivm/assets.hpp"
 #include "verivm/qemu_backend.hpp"
 #include "verivm/report.hpp"
 #include "verivm/types.hpp"
@@ -8,32 +9,11 @@
 #include <fstream>
 #include <iostream>
 #include <string>
-#include <sys/utsname.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
 
 namespace {
-
-std::string find_guest_kernel() {
-    struct utsname u {};
-    if (::uname(&u) == 0) {
-        const fs::path candidate = fs::path("/usr/lib/modules") / u.release / "vmlinuz";
-        if (fs::exists(candidate)) {
-            return candidate.string();
-        }
-    }
-    std::error_code ec;
-    if (fs::exists("/usr/lib/modules", ec)) {
-        for (const auto& entry : fs::directory_iterator("/usr/lib/modules", ec)) {
-            const fs::path candidate = entry.path() / "vmlinuz";
-            if (fs::exists(candidate, ec)) {
-                return candidate.string();
-            }
-        }
-    }
-    return {};
-}
 
 bool has_command(const char* name) {
     const std::string cmd = std::string("command -v ") + name + " >/dev/null 2>&1";
@@ -53,9 +33,16 @@ int run_doctor() {
         ok = ok && found;
     }
 
-    const std::string kernel = find_guest_kernel();
+    const std::string kernel = verivm::find_guest_kernel();
     std::cout << "guest kernel:    " << (kernel.empty() ? "not found" : kernel) << "\n";
     ok = ok && !kernel.empty();
+
+    verivm::GuestAssets discovered;
+    std::string asset_err;
+    const auto dirs = verivm::default_asset_search_dirs(verivm::current_executable_dir());
+    verivm::resolve_guest_assets({}, dirs, discovered, asset_err);
+    std::cout << "guest initrd:    " << (discovered.initrd_path.empty() ? "not built yet" : discovered.initrd_path) << "\n";
+    std::cout << "guest rootfs:    " << (discovered.rootfs_path.empty() ? "not built yet" : discovered.rootfs_path) << "\n";
 
     return ok ? 0 : 1;
 }
@@ -69,8 +56,8 @@ void print_usage() {
               << "  --workspace <dir>       target directory to test\n"
               << "  --cmd <command>         shell command executed inside microVM\n"
               << "  --kernel <path>         guest vmlinuz (auto-detected if omitted)\n"
-              << "  --initrd <path>         guest initrd.img path\n"
-              << "  --rootfs <path>         guest rootfs.ext4 path\n"
+              << "  --initrd <path>         guest initrd.img (auto-detected if omitted)\n"
+              << "  --rootfs <path>         guest rootfs.ext4 (auto-detected if omitted)\n"
               << "  --cpus <n>              vCPU count (default: 1)\n"
               << "  --mem-mb <n>            guest RAM in MiB (default: 256)\n"
               << "  --workspace-mb <n>      minimum workspace disk MiB (default: 64)\n"
@@ -118,7 +105,6 @@ int main(int argc, char* argv[]) {
     }
 
     verivm::RunConfig cfg;
-    cfg.kernel_path = find_guest_kernel();
     std::string report_json_path;
     std::string report_md_path;
 
@@ -172,11 +158,22 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (cfg.workspace_path.empty() || cfg.command.empty() ||
-        cfg.kernel_path.empty() || cfg.initrd_path.empty() || cfg.rootfs_path.empty()) {
-        std::cerr << "missing required flags (--workspace, --cmd, --initrd, --rootfs).\n";
+    if (cfg.workspace_path.empty() || cfg.command.empty()) {
+        std::cerr << "missing required flags (--workspace, --cmd).\n";
         return 2;
     }
+
+    verivm::GuestAssets assets;
+    std::string asset_err;
+    const auto search_dirs = verivm::default_asset_search_dirs(verivm::current_executable_dir());
+    if (!verivm::resolve_guest_assets({cfg.kernel_path, cfg.initrd_path, cfg.rootfs_path},
+                                      search_dirs, assets, asset_err)) {
+        std::cerr << asset_err << "\n";
+        return 2;
+    }
+    cfg.kernel_path = assets.kernel_path;
+    cfg.initrd_path = assets.initrd_path;
+    cfg.rootfs_path = assets.rootfs_path;
 
     for (const auto& p : {cfg.kernel_path, cfg.initrd_path, cfg.rootfs_path}) {
         if (!fs::exists(p)) {
