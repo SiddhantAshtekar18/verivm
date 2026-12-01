@@ -10,7 +10,21 @@ When an AI coding tool (or local script) edits code, `verivm` packs a rootless c
 - C++20 toolchain (`g++`/`clang++`, `cmake`, `ninja`, `nlohmann_json`, `gtest`)
 - `e2fsprogs` (`mkfs.ext4`), `cpio`, `gzip`, `python3`
 
-## Build
+## Install from GitHub Releases
+
+Download `verivm-<tag>-linux-x86_64.tar.gz` and `SHA256SUMS.txt` from Releases:
+
+```bash
+sha256sum -c SHA256SUMS.txt
+tar -xzf verivm-<tag>-linux-x86_64.tar.gz
+cd verivm-<tag>-linux-x86_64
+python3 share/verivm/scripts/build_guest_assets.py \
+  --out bin/assets \
+  --guest-agent bin/verivm-guest-agent
+./bin/verivm doctor
+```
+
+## Build from Source
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

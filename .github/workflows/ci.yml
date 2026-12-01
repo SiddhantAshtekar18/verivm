@@ -20,6 +20,8 @@ jobs:
           cmake --build build
       - name: Run C++ unit tests
         run: ctest --test-dir build --output-on-failure
+      - name: Verify CMake install rules
+        run: cmake --install build --prefix /tmp/verivm-install-test
 
   python-syntax:
     runs-on: ubuntu-latest
