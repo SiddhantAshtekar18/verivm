@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(VERIVM_SANITIZERS "Enable ASan and UBSan" OFF)
 option(VERIVM_BUILD_TESTS "Build C++ unit tests" ON)
+option(VERIVM_STATIC "Statically link host verivm CLI for portable releases" OFF)
 
 find_package(nlohmann_json CONFIG REQUIRED)
 
@@ -31,7 +32,11 @@ target_link_options(verivm_core PUBLIC ${VERIVM_SAN_FLAGS})
 add_executable(verivm src/main.cpp)
 target_link_libraries(verivm PRIVATE verivm_core)
 target_compile_options(verivm PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
-target_link_options(verivm PRIVATE ${VERIVM_SAN_FLAGS})
+if(VERIVM_STATIC AND NOT VERIVM_SANITIZERS)
+  target_link_options(verivm PRIVATE -static)
+else()
+  target_link_options(verivm PRIVATE ${VERIVM_SAN_FLAGS})
+endif()
 
 # Linked statically without sanitizers so it can boot as PID 1 inside initrd.img.
 add_executable(verivm-guest-agent src/guest/guest_init.cpp src/wire_protocol.cpp)
@@ -56,3 +61,12 @@ if(VERIVM_BUILD_TESTS)
   include(GoogleTest)
   gtest_discover_tests(verivm_tests)
 endif()
+
+include(GNUInstallDirs)
+install(TARGETS verivm verivm-guest-agent RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS scripts/build_guest_assets.py DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/scripts)
+install(DIRECTORY python/verivm DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/python
+  PATTERN "__pycache__" EXCLUDE
+  PATTERN "*.pyc" EXCLUDE
+)
+install(FILES README.md LICENSE ARCHITECTURE.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm)
