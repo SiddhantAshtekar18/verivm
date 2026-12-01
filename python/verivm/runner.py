@@ -165,6 +165,7 @@ class MicroVM:
         timeout_ms: int = 2000,
         repeat: int = 1,
         is_binary: bool | None = None,
+        pool_socket: str | Path | None = None,
     ) -> VerificationReport:
         target = Path(src_or_bin).resolve()
         if is_binary is None:
@@ -191,6 +192,8 @@ class MicroVM:
             cmd.extend(["--mem-kb", str(mem_kb)])
         if repeat > 1:
             cmd.extend(["--repeat", str(repeat)])
+        if pool_socket is not None:
+            cmd.extend(["--pool", str(pool_socket)])
         return self._run_report_cmd(cmd)
 
     def verify(
@@ -205,6 +208,9 @@ class MicroVM:
         cpus: int | None = None,
         memory_mb: int | None = None,
         allow_network: bool | None = None,
+        snapshot_dir: str | Path | None = None,
+        vm_pool_socket: str | Path | None = None,
+        low_mem: bool = False,
     ) -> VerificationReport:
         if patch_path is not None and patch_text is not None:
             raise ValueError("pass either patch_path or patch_text, not both")
@@ -252,6 +258,12 @@ class MicroVM:
                 cmd.extend(["--patch", str(effective_patch)])
             if allow_network if allow_network is not None else self.config.allow_network:
                 cmd.append("--allow-network")
+            if low_mem:
+                cmd.append("--low-mem")
+            if snapshot_dir is not None:
+                cmd.extend(["--snapshot-dir", str(snapshot_dir)])
+            if vm_pool_socket is not None:
+                cmd.extend(["--vm-pool", str(vm_pool_socket)])
             for k, v in merged_env.items():
                 cmd.extend(["--env", f"{k}={v}"])
             return self._run_report_cmd(cmd)
