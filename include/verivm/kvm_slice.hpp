@@ -17,6 +17,7 @@ struct SliceConfig {
     std::uint32_t timeout_ms = 2000;
     std::uint32_t max_output_bytes = 1024 * 1024;
     std::uint64_t max_exits = 2000000;
+    std::string pool_socket_path;
 };
 
 struct SliceResult {
@@ -51,5 +52,15 @@ public:
     [[nodiscard]] ExecutionResult execute(const RunConfig& config,
                                           const std::string& workspace_disk_path) override;
 };
+
+struct SlicePoolConfig {
+    std::uint32_t slots = 4;
+    std::uint32_t memory_kb = 256;
+    std::uint64_t max_exits = 2000000;
+};
+
+int run_slice_pool_server(const std::string& socket_path,
+                          const SlicePoolConfig& config,
+                          std::string& err);
 
 }  // namespace verivm

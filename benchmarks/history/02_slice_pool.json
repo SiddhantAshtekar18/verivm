@@ -1,0 +1,140 @@
+{
+  "label": "02_slice_pool",
+  "kvm_slice": {
+    "nano_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 9.736,
+        "p50": 14.888,
+        "p95": 18.272,
+        "p99": 19.815,
+        "max": 20.201,
+        "mean": 14.343,
+        "stdev": 2.9
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 1616.0,
+        "p50": 1680.0,
+        "p95": 1680.0,
+        "p99": 1680.0,
+        "max": 1680.0,
+        "mean": 1664.267,
+        "stdev": 27.4
+      }
+    },
+    "verivm_slice_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 11.524,
+        "p50": 14.749,
+        "p95": 22.137,
+        "p99": 22.706,
+        "max": 22.848,
+        "mean": 15.88,
+        "stdev": 3.488
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 5012.0,
+        "p50": 5208.0,
+        "p95": 5292.0,
+        "p99": 5292.0,
+        "max": 5292.0,
+        "mean": 5192.0,
+        "stdev": 84.407
+      }
+    },
+    "nano_warm_1000_raw": "verivm-nano repeat=1000 mem_kb=128 setup_us=375 warm_min_us=37 warm_median_us=39 warm_max_us=127 batch_total_us=42316",
+    "cpp_slice_warm_100_128kib": {
+      "batch_total_us": 1527,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 131072,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 4,
+      "total_us": 9,
+      "warm_max_us": 16,
+      "warm_median_us": 9,
+      "warm_min_us": 8
+    },
+    "cpp_slice_warm_100_4mib": {
+      "batch_total_us": 1494,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 4194304,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 4,
+      "total_us": 9,
+      "warm_max_us": 14,
+      "warm_median_us": 9,
+      "warm_min_us": 9
+    },
+    "nano_4mib_live_smaps_kb": {
+      "Rss": 872,
+      "Pss": 864,
+      "Private_Dirty": 92,
+      "AnonHugePages": 0
+    },
+    "sliced_pool_cli_cold_ms": {
+      "n": 15,
+      "min": 1.052,
+      "p50": 1.263,
+      "p95": 1.637,
+      "p99": 1.745,
+      "max": 1.772,
+      "mean": 1.301,
+      "stdev": 0.203
+    },
+    "sliced_pool_wire_us": {
+      "n": 100,
+      "min": 25.263,
+      "p50": 25.821,
+      "p95": 29.129,
+      "p99": 38.932,
+      "max": 53.888,
+      "mean": 26.612,
+      "stdev": 3.408
+    },
+    "sliced_daemon_slot_density": [
+      {
+        "slots": 1,
+        "ready_ms": 2.37,
+        "daemon_rss_kb": 4012,
+        "daemon_pss_kb": 859,
+        "daemon_priv_dirty_kb": 340,
+        "host_mem_avail_drop_kb": 7200,
+        "sec_pt_delta_kb": 0
+      },
+      {
+        "slots": 10,
+        "ready_ms": 3.61,
+        "daemon_rss_kb": 4232,
+        "daemon_pss_kb": 1086,
+        "daemon_priv_dirty_kb": 564,
+        "host_mem_avail_drop_kb": 240,
+        "sec_pt_delta_kb": 0
+      },
+      {
+        "slots": 100,
+        "ready_ms": 18.71,
+        "daemon_rss_kb": 6480,
+        "daemon_pss_kb": 3327,
+        "daemon_priv_dirty_kb": 2808,
+        "host_mem_avail_drop_kb": 9572,
+        "sec_pt_delta_kb": 0
+      },
+      {
+        "slots": 300,
+        "ready_ms": 64.65,
+        "daemon_rss_kb": 11468,
+        "daemon_pss_kb": 8322,
+        "daemon_priv_dirty_kb": 7804,
+        "host_mem_avail_drop_kb": 35648,
+        "sec_pt_delta_kb": 0
+      }
+    ]
+  }
+}

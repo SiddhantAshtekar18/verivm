@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(verivm VERSION 0.2.0 LANGUAGES CXX C)
+project(verivm VERSION 0.3.0 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,22 +42,45 @@ else()
   target_link_options(verivm PRIVATE ${VERIVM_SAN_FLAGS})
 endif()
 
-# Ultra-minimal zero-C++-runtime KVM hardware slice runner (~1.7 MiB host RSS, 128 KiB guest floor).
+# Ultra-minimal zero-stdlib KVM hardware slice runner (<25 KiB binary, <350 KiB MaxRSS, 128 KiB guest floor).
 add_executable(verivm-nano src/nano_slice.c)
+target_include_directories(verivm-nano PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(verivm-nano PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
 if(VERIVM_SANITIZERS)
   target_link_options(verivm-nano PRIVATE ${VERIVM_SAN_FLAGS})
 else()
-  target_compile_options(verivm-nano PRIVATE -Os)
-  target_link_options(verivm-nano PRIVATE -static)
+  target_compile_definitions(verivm-nano PRIVATE VERIVM_NANO_NOSTDLIB)
+  target_compile_options(verivm-nano PRIVATE -Os -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-tree-loop-distribute-patterns -fno-pie)
+  target_link_options(verivm-nano PRIVATE -nostdlib -static -no-pie -Wl,--build-id=none -s)
+endif()
+
+# Persistent warm-slot KVM slice pool daemon for sub-100us cold-request execution.
+add_executable(verivm-sliced src/slice_daemon.cpp)
+target_link_libraries(verivm-sliced PRIVATE verivm_core)
+target_compile_options(verivm-sliced PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
+if(VERIVM_STATIC AND NOT VERIVM_SANITIZERS)
+  target_link_options(verivm-sliced PRIVATE -static)
+else()
+  target_link_options(verivm-sliced PRIVATE ${VERIVM_SAN_FLAGS})
+endif()
+
+# Persistent pre-warmed disposable QEMU microVM pool daemon (CoW snapshot-backed).
+add_executable(verivm-pool src/pool_daemon.cpp)
+target_link_libraries(verivm-pool PRIVATE verivm_core)
+target_compile_options(verivm-pool PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
+if(VERIVM_STATIC AND NOT VERIVM_SANITIZERS)
+  target_link_options(verivm-pool PRIVATE -static)
+else()
+  target_link_options(verivm-pool PRIVATE ${VERIVM_SAN_FLAGS})
 endif()
 
 # Linked statically without sanitizers so it can boot as PID 1 inside initrd.img.
 add_executable(verivm-guest-agent src/guest/guest_init.cpp src/wire_protocol.cpp)
 target_include_directories(verivm-guest-agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_definitions(verivm-guest-agent PRIVATE VERIVM_GUEST_AGENT)
 target_link_libraries(verivm-guest-agent PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(verivm-guest-agent PRIVATE ${VERIVM_WARN_FLAGS})
-target_link_options(verivm-guest-agent PRIVATE -static)
+target_compile_options(verivm-guest-agent PRIVATE ${VERIVM_WARN_FLAGS} -Os -ffunction-sections -fdata-sections)
+target_link_options(verivm-guest-agent PRIVATE -static -Wl,--gc-sections -s)
 
 if(VERIVM_BUILD_TESTS)
   enable_testing()
@@ -78,7 +101,7 @@ if(VERIVM_BUILD_TESTS)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS verivm verivm-guest-agent verivm-nano RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS verivm verivm-guest-agent verivm-nano verivm-sliced verivm-pool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS scripts/build_guest_assets.py DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/scripts)
 install(DIRECTORY python/verivm DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/python
   PATTERN "__pycache__" EXCLUDE

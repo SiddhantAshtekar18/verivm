@@ -1,0 +1,153 @@
+{
+  "label": "03_nano_nostdlib",
+  "kvm_slice": {
+    "nano_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 9.905,
+        "p50": 13.799,
+        "p95": 17.437,
+        "p99": 17.808,
+        "max": 17.901,
+        "mean": 13.996,
+        "stdev": 2.349
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 1616.0,
+        "p50": 1680.0,
+        "p95": 1680.0,
+        "p99": 1680.0,
+        "max": 1680.0,
+        "mean": 1667.2,
+        "stdev": 26.499
+      }
+    },
+    "verivm_slice_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 10.729,
+        "p50": 14.77,
+        "p95": 18.738,
+        "p99": 21.08,
+        "max": 21.665,
+        "mean": 14.808,
+        "stdev": 2.877
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 4980.0,
+        "p50": 5152.0,
+        "p95": 5296.8,
+        "p99": 5305.76,
+        "max": 5308.0,
+        "mean": 5157.867,
+        "stdev": 105.157
+      }
+    },
+    "nano_warm_1000_raw": "verivm-nano repeat=1000 mem_kb=128 setup_us=488 warm_min_us=38 warm_median_us=41 warm_max_us=135 batch_total_us=43839",
+    "cpp_slice_warm_100_128kib": {
+      "batch_total_us": 1362,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 131072,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 4,
+      "total_us": 9,
+      "warm_max_us": 13,
+      "warm_median_us": 9,
+      "warm_min_us": 9
+    },
+    "cpp_slice_warm_100_4mib": {
+      "batch_total_us": 1424,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 4194304,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 5,
+      "total_us": 10,
+      "warm_max_us": 24,
+      "warm_median_us": 9,
+      "warm_min_us": 9
+    },
+    "nano_4mib_live_smaps_kb": {
+      "Rss": 68,
+      "Pss": 68,
+      "Private_Dirty": 68,
+      "AnonHugePages": 0
+    },
+    "sliced_pool_cli_cold_ms": {
+      "n": 15,
+      "min": 1.048,
+      "p50": 1.433,
+      "p95": 1.915,
+      "p99": 2.153,
+      "max": 2.213,
+      "mean": 1.452,
+      "stdev": 0.33
+    },
+    "sliced_pool_wire_us": {
+      "n": 100,
+      "min": 25.292,
+      "p50": 27.468,
+      "p95": 37.998,
+      "p99": 51.884,
+      "max": 67.465,
+      "mean": 29.57,
+      "stdev": 5.921
+    },
+    "nano_live_smaps": {
+      "live_128kb": {
+        "Rss": 68,
+        "Pss": 68,
+        "Pss_Dirty": 68,
+        "Pss_Anon": 52,
+        "Pss_File": 16,
+        "Pss_Shmem": 0,
+        "Shared_Clean": 0,
+        "Shared_Dirty": 0,
+        "Private_Clean": 0,
+        "Private_Dirty": 68,
+        "Referenced": 68,
+        "Anonymous": 52,
+        "KSM": 0,
+        "LazyFree": 0,
+        "AnonHugePages": 0,
+        "ShmemPmdMapped": 0,
+        "FilePmdMapped": 0,
+        "Shared_Hugetlb": 0,
+        "Private_Hugetlb": 0,
+        "Swap": 0,
+        "SwapPss": 0,
+        "Locked": 0
+      },
+      "live_4096kb": {
+        "Rss": 72,
+        "Pss": 72,
+        "Pss_Dirty": 72,
+        "Pss_Anon": 56,
+        "Pss_File": 16,
+        "Pss_Shmem": 0,
+        "Shared_Clean": 0,
+        "Shared_Dirty": 0,
+        "Private_Clean": 0,
+        "Private_Dirty": 72,
+        "Referenced": 72,
+        "Anonymous": 56,
+        "KSM": 0,
+        "LazyFree": 0,
+        "AnonHugePages": 0,
+        "ShmemPmdMapped": 0,
+        "FilePmdMapped": 0,
+        "Shared_Hugetlb": 0,
+        "Private_Hugetlb": 0,
+        "Swap": 0,
+        "SwapPss": 0,
+        "Locked": 0
+      }
+    },
+    "nano_binary_bytes": 13040
+  }
+}

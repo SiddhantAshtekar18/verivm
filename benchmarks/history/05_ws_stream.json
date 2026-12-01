@@ -1,0 +1,531 @@
+{
+  "label": "05_ws_stream",
+  "timestamp_epoch": 1796143888,
+  "host": {
+    "uname": {
+      "sysname": "Linux",
+      "nodename": "sandbox",
+      "release": "7.3.4-1-cachyos",
+      "version": "#1 SMP PREEMPT_DYNAMIC Fri, 13 Nov 2026 19:45:18 +0000",
+      "machine": "x86_64"
+    },
+    "meminfo_start_kb": {
+      "MemTotal": 16119600,
+      "MemFree": 5468552,
+      "MemAvailable": 8530432,
+      "Buffers": 20,
+      "Cached": 4399396,
+      "SwapCached": 8860,
+      "Active": 4870712,
+      "Inactive": 3798320,
+      "Active(anon)": 4340532,
+      "Inactive(anon)": 1275860,
+      "Active(file)": 530180,
+      "Inactive(file)": 2522460,
+      "Unevictable": 457508,
+      "Mlocked": 16,
+      "SwapTotal": 32895992,
+      "SwapFree": 31192112,
+      "Zswap": 0,
+      "Zswapped": 0,
+      "Dirty": 13552,
+      "Writeback": 0,
+      "AnonPages": 4678396,
+      "Mapped": 747916,
+      "Shmem": 1347172,
+      "KReclaimable": 349128,
+      "Slab": 604220,
+      "SReclaimable": 349128,
+      "SUnreclaim": 255092,
+      "KernelStack": 26560,
+      "PageTables": 85200,
+      "SecPageTables": 2056,
+      "NFS_Unstable": 0,
+      "Bounce": 0,
+      "WritebackTmp": 0,
+      "CommitLimit": 40955792,
+      "Committed_AS": 29115388,
+      "VmallocTotal": 34359738367,
+      "VmallocUsed": 199468,
+      "VmallocChunk": 0,
+      "Percpu": 16704,
+      "HardwareCorrupted": 0,
+      "AnonHugePages": 925696,
+      "ShmemHugePages": 0,
+      "ShmemPmdMapped": 0,
+      "FileHugePages": 0,
+      "FilePmdMapped": 0,
+      "CmaTotal": 0,
+      "CmaFree": 0,
+      "Unaccepted": 0,
+      "Balloon": 0,
+      "GPUActive": 0,
+      "GPUReclaim": 0,
+      "HugePages_Total": 0,
+      "HugePages_Free": 0,
+      "HugePages_Rsvd": 0,
+      "HugePages_Surp": 0,
+      "Hugepagesize": 2048,
+      "Hugetlb": 0,
+      "DirectMap4k": 300584,
+      "DirectMap2M": 5746688,
+      "DirectMap1G": 11534336
+    }
+  },
+  "qemu_cold_true_128mb": {
+    "cli_wall_ms": {
+      "n": 5,
+      "min": 396.93,
+      "p50": 399.248,
+      "p95": 401.914,
+      "p99": 401.95,
+      "max": 401.959,
+      "mean": 399.549,
+      "stdev": 2.254
+    },
+    "workspace_prep_ms": {
+      "n": 5,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "stdev": 0.0
+    },
+    "vm_boot_wall_ms": {
+      "n": 5,
+      "min": 368.0,
+      "p50": 370.0,
+      "p95": 371.8,
+      "p99": 371.96,
+      "max": 372.0,
+      "mean": 370.0,
+      "stdev": 1.581
+    },
+    "guest_boot_ms": {
+      "n": 5,
+      "min": 140.0,
+      "p50": 150.0,
+      "p95": 150.0,
+      "p99": 150.0,
+      "max": 150.0,
+      "mean": 146.0,
+      "stdev": 5.477
+    },
+    "command_duration_ms": {
+      "n": 5,
+      "min": 2.0,
+      "p50": 3.0,
+      "p95": 3.8,
+      "p99": 3.96,
+      "max": 4.0,
+      "mean": 3.0,
+      "stdev": 0.707
+    },
+    "vm_shutdown_ms": {
+      "n": 5,
+      "min": 21.0,
+      "p50": 23.0,
+      "p95": 23.0,
+      "p99": 23.0,
+      "max": 23.0,
+      "mean": 22.4,
+      "stdev": 0.894
+    },
+    "total_wall_ms": {
+      "n": 5,
+      "min": 394.0,
+      "p50": 397.0,
+      "p95": 399.0,
+      "p99": 399.0,
+      "max": 399.0,
+      "mean": 396.8,
+      "stdev": 2.28
+    },
+    "guest_max_rss_kb": {
+      "n": 5,
+      "min": 3460.0,
+      "p50": 3520.0,
+      "p95": 3548.0,
+      "p99": 3551.2,
+      "max": 3552.0,
+      "mean": 3508.0,
+      "stdev": 38.678
+    },
+    "host_vmm_max_rss_kb": {
+      "n": 5,
+      "min": 174376.0,
+      "p50": 174688.0,
+      "p95": 174870.4,
+      "p99": 174894.08,
+      "max": 174900.0,
+      "mean": 174636.0,
+      "stdev": 213.916
+    },
+    "host_vmm_cpu_ms": {
+      "n": 5,
+      "min": 367.0,
+      "p50": 370.0,
+      "p95": 370.8,
+      "p99": 370.96,
+      "max": 371.0,
+      "mean": 369.4,
+      "stdev": 1.517
+    }
+  },
+  "qemu_cold_unittest_256mb": {
+    "cli_wall_ms": {
+      "n": 5,
+      "min": 457.734,
+      "p50": 462.29,
+      "p95": 470.181,
+      "p99": 471.655,
+      "max": 472.023,
+      "mean": 463.269,
+      "stdev": 5.282
+    },
+    "workspace_prep_ms": {
+      "n": 5,
+      "min": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0,
+      "max": 0.0,
+      "mean": 0.0,
+      "stdev": 0.0
+    },
+    "vm_boot_wall_ms": {
+      "n": 5,
+      "min": 362.0,
+      "p50": 366.0,
+      "p95": 376.4,
+      "p99": 378.48,
+      "max": 379.0,
+      "mean": 367.4,
+      "stdev": 6.693
+    },
+    "guest_boot_ms": {
+      "n": 5,
+      "min": 140.0,
+      "p50": 150.0,
+      "p95": 150.0,
+      "p99": 150.0,
+      "max": 150.0,
+      "mean": 146.0,
+      "stdev": 5.477
+    },
+    "command_duration_ms": {
+      "n": 5,
+      "min": 60.0,
+      "p50": 63.0,
+      "p95": 65.8,
+      "p99": 65.96,
+      "max": 66.0,
+      "mean": 63.2,
+      "stdev": 2.387
+    },
+    "vm_shutdown_ms": {
+      "n": 5,
+      "min": 25.0,
+      "p50": 27.0,
+      "p95": 35.4,
+      "p99": 36.68,
+      "max": 37.0,
+      "mean": 29.0,
+      "stdev": 4.69
+    },
+    "total_wall_ms": {
+      "n": 5,
+      "min": 455.0,
+      "p50": 460.0,
+      "p95": 467.2,
+      "p99": 468.64,
+      "max": 469.0,
+      "mean": 460.6,
+      "stdev": 5.128
+    },
+    "guest_max_rss_kb": {
+      "n": 5,
+      "min": 15820.0,
+      "p50": 15836.0,
+      "p95": 15932.0,
+      "p99": 15938.4,
+      "max": 15940.0,
+      "mean": 15866.4,
+      "stdev": 51.35
+    },
+    "host_vmm_max_rss_kb": {
+      "n": 5,
+      "min": 215548.0,
+      "p50": 217836.0,
+      "p95": 217932.8,
+      "p99": 217944.96,
+      "max": 217948.0,
+      "mean": 217394.4,
+      "stdev": 1034.209
+    },
+    "host_vmm_cpu_ms": {
+      "n": 5,
+      "min": 426.0,
+      "p50": 432.0,
+      "p95": 444.4,
+      "p99": 445.68,
+      "max": 446.0,
+      "mean": 434.6,
+      "stdev": 7.668
+    }
+  },
+  "qemu_cold_500_files_128mb": {
+    "cli_wall_ms": {
+      "n": 3,
+      "min": 410.09,
+      "p50": 423.033,
+      "p95": 423.416,
+      "p99": 423.45,
+      "max": 423.459,
+      "mean": 418.86,
+      "stdev": 7.599
+    },
+    "workspace_prep_ms": {
+      "n": 3,
+      "min": 12.0,
+      "p50": 12.0,
+      "p95": 12.0,
+      "p99": 12.0,
+      "max": 12.0,
+      "mean": 12.0,
+      "stdev": 0.0
+    },
+    "vm_boot_wall_ms": {
+      "n": 3,
+      "min": 366.0,
+      "p50": 367.0,
+      "p95": 377.8,
+      "p99": 378.76,
+      "max": 379.0,
+      "mean": 370.667,
+      "stdev": 7.234
+    },
+    "guest_boot_ms": {
+      "n": 3,
+      "min": 150.0,
+      "p50": 150.0,
+      "p95": 150.0,
+      "p99": 150.0,
+      "max": 150.0,
+      "mean": 150.0,
+      "stdev": 0.0
+    },
+    "command_duration_ms": {
+      "n": 3,
+      "min": 2.0,
+      "p50": 3.0,
+      "p95": 3.0,
+      "p99": 3.0,
+      "max": 3.0,
+      "mean": 2.667,
+      "stdev": 0.577
+    },
+    "vm_shutdown_ms": {
+      "n": 3,
+      "min": 21.0,
+      "p50": 22.0,
+      "p95": 31.9,
+      "p99": 32.78,
+      "max": 33.0,
+      "mean": 25.333,
+      "stdev": 6.658
+    },
+    "total_wall_ms": {
+      "n": 3,
+      "min": 395.0,
+      "p50": 408.0,
+      "p95": 408.0,
+      "p99": 408.0,
+      "max": 408.0,
+      "mean": 403.667,
+      "stdev": 7.506
+    },
+    "guest_max_rss_kb": {
+      "n": 3,
+      "min": 3380.0,
+      "p50": 3384.0,
+      "p95": 3481.2,
+      "p99": 3489.84,
+      "max": 3492.0,
+      "mean": 3418.667,
+      "stdev": 63.54
+    },
+    "host_vmm_max_rss_kb": {
+      "n": 3,
+      "min": 176524.0,
+      "p50": 176852.0,
+      "p95": 177176.0,
+      "p99": 177204.8,
+      "max": 177212.0,
+      "mean": 176862.667,
+      "stdev": 344.124
+    },
+    "host_vmm_cpu_ms": {
+      "n": 3,
+      "min": 366.0,
+      "p50": 371.0,
+      "p95": 371.0,
+      "p99": 371.0,
+      "max": 371.0,
+      "mean": 369.333,
+      "stdev": 2.887
+    }
+  },
+  "qemu_guest_meminfo_128mb": {
+    "MemTotal": 73068,
+    "MemFree": 31768,
+    "MemAvailable": 34132,
+    "Buffers": 80,
+    "Cached": 6160,
+    "SwapCached": 0,
+    "Active": 1560,
+    "Inactive": 5040,
+    "Active(anon)": 1560,
+    "Inactive(anon)": 0,
+    "Active(file)": 0,
+    "Inactive(file)": 5040,
+    "Unevictable": 0,
+    "Mlocked": 0,
+    "SwapTotal": 0,
+    "SwapFree": 0,
+    "Zswap": 0,
+    "Zswapped": 0,
+    "Dirty": 0,
+    "Writeback": 0,
+    "AnonPages": 432,
+    "Mapped": 4236,
+    "Shmem": 1200,
+    "KReclaimable": 908,
+    "Slab": 13280,
+    "SReclaimable": 908
+  },
+  "qemu_idle_cpu_128mb": {
+    "true": {
+      "n": 3,
+      "min": 356.0,
+      "p50": 360.0,
+      "p95": 368.1,
+      "p99": 368.82,
+      "max": 369.0,
+      "mean": 361.667,
+      "stdev": 6.658
+    },
+    "sleep 2": {
+      "n": 3,
+      "min": 368.0,
+      "p50": 373.0,
+      "p95": 378.4,
+      "p99": 378.88,
+      "max": 379.0,
+      "mean": 373.333,
+      "stdev": 5.508
+    },
+    "idle_cpu_ms_per_sec": 6.5
+  },
+  "kvm_slice": {
+    "nano_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 7.997,
+        "p50": 13.017,
+        "p95": 20.112,
+        "p99": 20.208,
+        "max": 20.231,
+        "mean": 14.489,
+        "stdev": 4.007
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 1560.0,
+        "p50": 1680.0,
+        "p95": 1680.0,
+        "p99": 1680.0,
+        "max": 1680.0,
+        "mean": 1658.933,
+        "stdev": 42.614
+      }
+    },
+    "verivm_slice_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 11.329,
+        "p50": 14.628,
+        "p95": 18.339,
+        "p99": 21.072,
+        "max": 21.755,
+        "mean": 14.531,
+        "stdev": 2.421
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 5064.0,
+        "p50": 5264.0,
+        "p95": 5290.4,
+        "p99": 5294.88,
+        "max": 5296.0,
+        "mean": 5213.067,
+        "stdev": 86.737
+      }
+    },
+    "nano_warm_1000_raw": "verivm-nano repeat=1000 mem_kb=128 setup_us=1333 warm_min_us=37 warm_median_us=44 warm_max_us=166 batch_total_us=47867",
+    "cpp_slice_warm_100_128kib": {
+      "batch_total_us": 1550,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 131072,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 4,
+      "total_us": 9,
+      "warm_max_us": 15,
+      "warm_median_us": 9,
+      "warm_min_us": 9
+    },
+    "cpp_slice_warm_100_4mib": {
+      "batch_total_us": 1462,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 4194304,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 4,
+      "total_us": 9,
+      "warm_max_us": 18,
+      "warm_median_us": 9,
+      "warm_min_us": 9
+    },
+    "nano_4mib_live_smaps_kb": {
+      "Rss": 72,
+      "Pss": 72,
+      "Private_Dirty": 60,
+      "AnonHugePages": 0
+    },
+    "sliced_pool_cli_cold_ms": {
+      "n": 15,
+      "min": 1.015,
+      "p50": 1.372,
+      "p95": 1.575,
+      "p99": 1.611,
+      "max": 1.62,
+      "mean": 1.3,
+      "stdev": 0.205
+    },
+    "sliced_pool_wire_us": {
+      "n": 100,
+      "min": 24.768,
+      "p50": 25.265,
+      "p95": 30.577,
+      "p99": 36.674,
+      "max": 51.763,
+      "mean": 26.116,
+      "stdev": 3.201
+    }
+  }
+}

@@ -49,6 +49,56 @@ TEST(WorkspacePackerTest, PacksFilesSkipsSymlinksAndCleansUp) {
     fs::remove_all(temp_src);
 }
 
+TEST(WorkspacePackerTest, PacksStreamBundleWithoutTempDiskAndAppliesPatchSafely) {
+    const fs::path base = fs::temp_directory_path() / "verivm-test-stream-ws";
+    fs::remove_all(base);
+    const fs::path src = base / "repo";
+    fs::create_directories(src / "sub");
+    fs::create_directories(src / ".git");
+    {
+        std::ofstream(src / "calc.py") << "def add(a, b):\n    return a - b\n";
+        std::ofstream(src / "sub" / "helper.py") << "X = 1\n";
+        std::ofstream(src / ".git" / "config") << "ignored\n";
+    }
+    std::error_code ec;
+    fs::create_symlink("/etc/passwd", src / "bad_link", ec);
+
+    verivm::RunConfig cfg;
+    cfg.workspace_path = src.string();
+
+    {
+        verivm::PreparedWorkspace ws;
+        std::string err;
+        ASSERT_TRUE(verivm::prepare_workspace_auto(cfg, ws, err)) << err;
+        EXPECT_TRUE(ws.streamed);
+        EXPECT_TRUE(ws.disk_image_path.empty());
+        EXPECT_TRUE(ws.temp_dir.empty());
+        EXPECT_EQ(ws.staged_files, 2U);
+        EXPECT_GT(ws.stream_bundle.size(), 12U);
+    }
+
+    const fs::path good_patch = base / "fix.patch";
+    {
+        std::ofstream(good_patch) << "--- a/calc.py\n"
+                                  << "+++ b/calc.py\n"
+                                  << "@@ -1,2 +1,2 @@\n"
+                                  << " def add(a, b):\n"
+                                  << "-    return a - b\n"
+                                  << "+    return a + b\n";
+    }
+    cfg.patch_path = good_patch.string();
+    {
+        verivm::PreparedWorkspace ws;
+        std::string err;
+        ASSERT_TRUE(verivm::prepare_workspace_auto(cfg, ws, err)) << err;
+        EXPECT_TRUE(ws.streamed);
+        const std::string blob(ws.stream_bundle.begin(), ws.stream_bundle.end());
+        EXPECT_NE(blob.find("return a + b"), std::string::npos);
+    }
+
+    fs::remove_all(base);
+}
+
 TEST(WorkspacePackerTest, AppliesPatchInStagingAndRejectsPathTraversal) {
     const fs::path base = fs::temp_directory_path() / "verivm-test-patch";
     fs::remove_all(base);

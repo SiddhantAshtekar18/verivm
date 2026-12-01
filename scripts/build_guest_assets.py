@@ -244,6 +244,9 @@ def build_initrd(guest_agent: Path, out_path: Path) -> None:
         init_dst = root / "init"
         shutil.copy2(guest_agent, init_dst)
         init_dst.chmod(0o755)
+        strip_bin = shutil.which("strip")
+        if strip_bin:
+            subprocess.run([strip_bin, "--strip-all", str(init_dst)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
         cpio = subprocess.Popen(
             ["cpio", "-o", "-H", "newc", "--quiet"],
@@ -344,13 +347,17 @@ def build_rootfs(out_path: Path, profile: str = "minimal", include_site_packages
                 if not s.startswith(stage_str) and "lib-dynload" not in s:
                     copy_with_parent(src, stage)
 
+        # Precompile Python stdlib bytecode so guest Python invocations skip cold .py parsing.
+        import compileall
+        compileall.compile_dir(str(py_stdlib_dst), quiet=2, optimize=0, workers=0)
+
         if profile == "cpp":
             populate_cpp_toolchain(stage)
 
         (stage / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n")
         (stage / "etc/group").write_text("root:x:0:\nnogroup:x:65534:\n")
         (stage / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
-        (stage / "etc/os-release").write_text(f'NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.2.0"\nPROFILE={profile}\n')
+        (stage / "etc/os-release").write_text(f'NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.3.0"\nPROFILE={profile}\n')
 
         strip_bin = shutil.which("strip")
         if strip_bin:

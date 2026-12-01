@@ -24,6 +24,9 @@ struct RunConfig {
     std::uint32_t max_procs = 128;
     std::uint32_t max_fsize_mb = 256;
     bool network_enabled = false;
+    bool low_memory = false;
+    std::string snapshot_dir;
+    std::string vm_pool_socket;
     std::map<std::string, std::string> env;
     std::vector<std::string> ignore_patterns = {
         ".git", "__pycache__", ".pytest_cache", ".mypy_cache", "node_modules", "build"
