@@ -1,5 +1,11 @@
+#include "verivm/qemu_backend.hpp"
+#include "verivm/report.hpp"
+#include "verivm/types.hpp"
+#include "verivm/workspace.hpp"
+
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <sys/utsname.h>
@@ -55,11 +61,34 @@ int run_doctor() {
 }
 
 void print_usage() {
-    std::cout << "verivm 0.1.0-dev\n"
-              << "usage: verivm <command>\n\n"
-              << "commands:\n"
-              << "  doctor    check KVM, QEMU, and rootfs tools\n"
-              << "  --version print version\n";
+    std::cout << "verivm 0.1.0\n"
+              << "usage:\n"
+              << "  verivm doctor\n"
+              << "  verivm run --workspace <dir> --cmd <command> [options]\n\n"
+              << "options:\n"
+              << "  --workspace <dir>       target directory to test\n"
+              << "  --cmd <command>         shell command executed inside microVM\n"
+              << "  --kernel <path>         guest vmlinuz (auto-detected if omitted)\n"
+              << "  --initrd <path>         guest initrd.img path\n"
+              << "  --rootfs <path>         guest rootfs.ext4 path\n"
+              << "  --cpus <n>              vCPU count (default: 1)\n"
+              << "  --mem-mb <n>            guest RAM in MiB (default: 256)\n"
+              << "  --workspace-mb <n>      minimum workspace disk MiB (default: 64)\n"
+              << "  --timeout-ms <n>        command timeout in ms (default: 15000)\n"
+              << "  --boot-timeout-ms <n>   boot timeout in ms (default: 10000)\n"
+              << "  --env KEY=VAL           guest env var (repeatable)\n"
+              << "  --report-json <path>    write JSON report (or '-' for stdout)\n"
+              << "  --report-md <path>      write Markdown report\n"
+              << "  --allow-network         attach user-mode NIC (off by default)\n";
+}
+
+bool write_text_file(const std::string& path, const std::string& body) {
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out << body;
+    return static_cast<bool>(out);
 }
 
 }  // namespace
@@ -70,19 +99,134 @@ int main(int argc, char* argv[]) {
         return 2;
     }
 
-    const std::string cmd = argv[1];
-    if (cmd == "doctor") {
-        return run_doctor();
-    }
-    if (cmd == "--version") {
-        std::cout << "verivm 0.1.0-dev\n";
-        return 0;
-    }
-    if (cmd == "--help" || cmd == "-h") {
+    const std::string subcmd = argv[1];
+    if (subcmd == "--help" || subcmd == "-h") {
         print_usage();
         return 0;
     }
+    if (subcmd == "--version") {
+        std::cout << "verivm 0.1.0\n";
+        return 0;
+    }
+    if (subcmd == "doctor") {
+        return run_doctor();
+    }
+    if (subcmd != "run") {
+        std::cerr << "unknown command: " << subcmd << "\n";
+        print_usage();
+        return 2;
+    }
 
-    std::cerr << "unknown command: " << cmd << "\n";
-    return 2;
+    verivm::RunConfig cfg;
+    cfg.kernel_path = find_guest_kernel();
+    std::string report_json_path;
+    std::string report_md_path;
+
+    auto next_val = [&](int& idx, const char* flag) -> std::string {
+        if (idx + 1 >= argc) {
+            std::cerr << "missing value for " << flag << "\n";
+            std::exit(2);
+        }
+        return argv[++idx];
+    };
+
+    for (int i = 2; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--workspace") {
+            cfg.workspace_path = next_val(i, "--workspace");
+        } else if (arg == "--cmd") {
+            cfg.command = next_val(i, "--cmd");
+        } else if (arg == "--kernel") {
+            cfg.kernel_path = next_val(i, "--kernel");
+        } else if (arg == "--initrd") {
+            cfg.initrd_path = next_val(i, "--initrd");
+        } else if (arg == "--rootfs") {
+            cfg.rootfs_path = next_val(i, "--rootfs");
+        } else if (arg == "--cpus") {
+            cfg.cpus = static_cast<std::uint32_t>(std::stoul(next_val(i, "--cpus")));
+        } else if (arg == "--mem-mb") {
+            cfg.memory_mb = static_cast<std::uint32_t>(std::stoul(next_val(i, "--mem-mb")));
+        } else if (arg == "--workspace-mb") {
+            cfg.workspace_size_mb = static_cast<std::uint32_t>(std::stoul(next_val(i, "--workspace-mb")));
+        } else if (arg == "--timeout-ms") {
+            cfg.timeout_ms = static_cast<std::uint32_t>(std::stoul(next_val(i, "--timeout-ms")));
+        } else if (arg == "--boot-timeout-ms") {
+            cfg.boot_timeout_ms = static_cast<std::uint32_t>(std::stoul(next_val(i, "--boot-timeout-ms")));
+        } else if (arg == "--report-json") {
+            report_json_path = next_val(i, "--report-json");
+        } else if (arg == "--report-md") {
+            report_md_path = next_val(i, "--report-md");
+        } else if (arg == "--allow-network") {
+            cfg.network_enabled = true;
+        } else if (arg == "--env") {
+            const std::string kv = next_val(i, "--env");
+            const auto eq = kv.find('=');
+            if (eq == std::string::npos || eq == 0) {
+                std::cerr << "invalid --env (expected KEY=VAL): " << kv << "\n";
+                return 2;
+            }
+            cfg.env[kv.substr(0, eq)] = kv.substr(eq + 1);
+        } else {
+            std::cerr << "unknown option: " << arg << "\n";
+            return 2;
+        }
+    }
+
+    if (cfg.workspace_path.empty() || cfg.command.empty() ||
+        cfg.kernel_path.empty() || cfg.initrd_path.empty() || cfg.rootfs_path.empty()) {
+        std::cerr << "missing required flags (--workspace, --cmd, --initrd, --rootfs).\n";
+        return 2;
+    }
+
+    for (const auto& p : {cfg.kernel_path, cfg.initrd_path, cfg.rootfs_path}) {
+        if (!fs::exists(p)) {
+            std::cerr << "file not found: " << p << "\n";
+            return 2;
+        }
+    }
+
+    verivm::PreparedWorkspace ws;
+    std::string err;
+    if (!verivm::prepare_workspace_disk(cfg, ws, err)) {
+        verivm::ExecutionResult fail;
+        fail.internal_error = err;
+        const auto rep = verivm::build_report(cfg, "qemu-microvm-kvm", fail);
+        const auto json_str = verivm::report_to_json(rep).dump(2);
+        if (report_json_path == "-") {
+            std::cout << json_str << "\n";
+        } else if (!report_json_path.empty()) {
+            write_text_file(report_json_path, json_str + "\n");
+        }
+        std::cerr << "workspace prep failed: " << err << "\n";
+        return 3;
+    }
+
+    verivm::QemuMicrovmBackend backend;
+    const auto exec = backend.execute(cfg, ws.disk_image_path);
+    const auto report = verivm::build_report(cfg, backend.name(), exec);
+    const std::string json_str = verivm::report_to_json(report).dump(2);
+    const std::string md_str = verivm::report_to_markdown(report);
+
+    if (!report_json_path.empty()) {
+        if (report_json_path == "-") {
+            std::cout << json_str << "\n";
+        } else if (!write_text_file(report_json_path, json_str + "\n")) {
+            std::cerr << "failed writing JSON report to " << report_json_path << "\n";
+            return 4;
+        }
+    }
+    if (!report_md_path.empty()) {
+        if (!write_text_file(report_md_path, md_str)) {
+            std::cerr << "failed writing Markdown report to " << report_md_path << "\n";
+            return 4;
+        }
+    }
+    if (report_json_path.empty()) {
+        std::cout << md_str;
+    }
+
+    if (report.status == "PASS") return 0;
+    if (report.status == "TIMEOUT") return 124;
+    if (report.status == "VM_ERROR") return 3;
+    return 1;
 }
