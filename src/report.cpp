@@ -1,6 +1,7 @@
 #include "verivm/report.hpp"
 
 #include <algorithm>
+#include <iomanip>
 #include <regex>
 #include <sstream>
 
@@ -216,6 +217,159 @@ std::string report_to_markdown(const VerificationReport& report) {
         md << "## Stderr\n```\n" << report.execution.stderr_text << "\n```\n\n";
     }
     return md.str();
+}
+
+namespace {
+
+struct JunitCase {
+    std::string classname;
+    std::string name;
+    std::string outcome;  // ok | fail | error | skipped
+    std::string detail;
+};
+
+std::string xml_escape(const std::string& input) {
+    std::string out;
+    out.reserve(input.size() + 16);
+    for (unsigned char uc : input) {
+        if (uc < 0x20 && uc != '\t' && uc != '\n' && uc != '\r') {
+            continue;
+        }
+        switch (uc) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&apos;"; break;
+            default: out.push_back(static_cast<char>(uc)); break;
+        }
+    }
+    return out;
+}
+
+std::vector<JunitCase> extract_junit_cases(const VerificationReport& report) {
+    std::vector<JunitCase> cases;
+    const std::string combined = report.execution.stdout_text + "\n" + report.execution.stderr_text;
+    std::istringstream lines(combined);
+    std::string line;
+
+    static const std::regex unittest_line(
+        R"(^([^\s()]+)\s+\(([^)]+)\)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$)");
+    static const std::regex pytest_line(
+        R"(^([^\s:]+::[^\s]+)\s+(PASSED|FAILED|ERROR|SKIPPED)(?:\s|$))");
+
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        std::smatch m;
+        if (std::regex_match(line, m, unittest_line)) {
+            const std::string status_tok = m[3].str();
+            std::string outcome = "ok";
+            if (status_tok == "FAIL") outcome = "fail";
+            else if (status_tok == "ERROR") outcome = "error";
+            else if (status_tok.rfind("skipped", 0) == 0) outcome = "skipped";
+            cases.push_back({m[2].str(), m[1].str(), outcome, status_tok});
+        } else if (std::regex_match(line, m, pytest_line)) {
+            const std::string full = m[1].str();
+            const auto sep = full.find("::");
+            const std::string cls = sep == std::string::npos ? "pytest" : full.substr(0, sep);
+            const std::string nm = sep == std::string::npos ? full : full.substr(sep + 2);
+            const std::string status_tok = m[2].str();
+            std::string outcome = "ok";
+            if (status_tok == "FAILED") outcome = "fail";
+            else if (status_tok == "ERROR") outcome = "error";
+            else if (status_tok == "SKIPPED") outcome = "skipped";
+            cases.push_back({cls, nm, outcome, status_tok});
+        }
+    }
+
+    if (cases.empty()) {
+        std::string outcome = "ok";
+        if (report.status == "VM_ERROR" || report.status == "TIMEOUT") {
+            outcome = "error";
+        } else if (report.status != "PASS") {
+            outcome = "fail";
+        }
+        cases.push_back({"verivm", report.command.empty() ? "command" : report.command, outcome, report.status});
+    }
+    return cases;
+}
+
+}  // namespace
+
+std::string report_to_junit_xml(const VerificationReport& report) {
+    const auto cases = extract_junit_cases(report);
+    int total = report.test_summary.total > 0 ? report.test_summary.total : static_cast<int>(cases.size());
+    int failures = report.test_summary.failed;
+    int errors = report.test_summary.errors;
+    int skipped = report.test_summary.skipped;
+    if (report.status == "VM_ERROR" || report.status == "TIMEOUT") {
+        errors = std::max(errors, 1);
+    } else if (report.status == "FAIL" && failures == 0 && errors == 0) {
+        failures = 1;
+    }
+
+    const double secs = static_cast<double>(report.execution.metrics.command_duration_ms) / 1000.0;
+    const double per_case_secs = cases.empty() ? secs : (secs / static_cast<double>(cases.size()));
+
+    std::ostringstream xml;
+    xml << std::fixed << std::setprecision(3);
+    xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    xml << "<testsuites tests=\"" << total
+        << "\" failures=\"" << failures
+        << "\" errors=\"" << errors
+        << "\" skipped=\"" << skipped
+        << "\" time=\"" << secs << "\">\n";
+    xml << "  <testsuite name=\"verivm\""
+        << " tests=\"" << total << "\""
+        << " failures=\"" << failures << "\""
+        << " errors=\"" << errors << "\""
+        << " skipped=\"" << skipped << "\""
+        << " time=\"" << secs << "\">\n";
+    xml << "    <properties>\n";
+    xml << "      <property name=\"backend\" value=\"" << xml_escape(report.backend_name) << "\"/>\n";
+    xml << "      <property name=\"kernel_release\" value=\"" << xml_escape(report.execution.kernel_release) << "\"/>\n";
+    xml << "      <property name=\"network_isolated\" value=\"" << (report.network_isolated ? "true" : "false") << "\"/>\n";
+    xml << "      <property name=\"status\" value=\"" << xml_escape(report.status) << "\"/>\n";
+    xml << "    </properties>\n";
+
+    for (const auto& tc : cases) {
+        xml << "    <testcase classname=\"" << xml_escape(tc.classname)
+            << "\" name=\"" << xml_escape(tc.name)
+            << "\" time=\"" << per_case_secs << "\"";
+        if (tc.outcome == "ok") {
+            xml << "/>\n";
+            continue;
+        }
+        xml << ">\n";
+        if (tc.outcome == "fail") {
+            const std::string body = !report.execution.stderr_text.empty()
+                                         ? report.execution.stderr_text
+                                         : report.execution.stdout_text;
+            xml << "      <failure message=\"" << xml_escape(tc.detail) << "\">"
+                << xml_escape(body) << "</failure>\n";
+        } else if (tc.outcome == "error") {
+            const std::string body = !report.execution.internal_error.empty()
+                                         ? report.execution.internal_error
+                                         : report.execution.stderr_text;
+            xml << "      <error message=\"" << xml_escape(tc.detail) << "\">"
+                << xml_escape(body) << "</error>\n";
+        } else if (tc.outcome == "skipped") {
+            xml << "      <skipped message=\"" << xml_escape(tc.detail) << "\"/>\n";
+        }
+        xml << "    </testcase>\n";
+    }
+
+    if (!report.execution.stdout_text.empty()) {
+        xml << "    <system-out>" << xml_escape(report.execution.stdout_text) << "</system-out>\n";
+    }
+    if (!report.execution.stderr_text.empty()) {
+        xml << "    <system-err>" << xml_escape(report.execution.stderr_text) << "</system-err>\n";
+    }
+    xml << "  </testsuite>\n";
+    xml << "</testsuites>\n";
+    return xml.str();
 }
 
 }  // namespace verivm

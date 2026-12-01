@@ -60,4 +60,28 @@ TEST(ReportBuilderTest, RendersJsonAndMarkdown) {
     EXPECT_NE(md.find("artifact.txt"), std::string::npos);
 }
 
+TEST(ReportBuilderTest, RendersEscapedJunitXmlForVerboseUnittestAndFailures) {
+    verivm::RunConfig cfg;
+    cfg.workspace_path = "/tmp/demo";
+    cfg.command = "python3 -m unittest -v";
+
+    verivm::ExecutionResult exec;
+    exec.vm_started = true;
+    exec.exit_code = 1;
+    exec.kernel_release = "7.3.6-arch1-2";
+    exec.metrics.command_duration_ms = 250;
+    exec.stdout_text = "x < y & \"z\"\n";
+    exec.stderr_text =
+        "test_ok (test_calc.TestCalc) ... ok\n"
+        "test_fail (test_calc.TestCalc) ... FAIL\n"
+        "Ran 2 tests in 0.002s\n\nFAILED (failures=1)\n";
+
+    const auto rep = verivm::build_report(cfg, "qemu-microvm-kvm", exec);
+    const auto xml = verivm::report_to_junit_xml(rep);
+    EXPECT_NE(xml.find("<testsuites tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\""), std::string::npos);
+    EXPECT_NE(xml.find("<testcase classname=\"test_calc.TestCalc\" name=\"test_ok\""), std::string::npos);
+    EXPECT_NE(xml.find("<failure message=\"FAIL\">"), std::string::npos);
+    EXPECT_NE(xml.find("x &lt; y &amp; &quot;z&quot;"), std::string::npos);
+}
+
 }  // namespace

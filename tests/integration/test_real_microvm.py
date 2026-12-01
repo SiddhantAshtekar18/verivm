@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -48,6 +49,14 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
         self.assertEqual(report.test_summary["passed"], 2)
         self.assertEqual(report.test_summary["failed"], 0)
         self.assertGreater(report.metrics["total_wall_ms"], 0)
+
+        root = ET.fromstring(report.to_junit_xml())
+        self.assertEqual(root.attrib["tests"], "2")
+        self.assertEqual(root.attrib["failures"], "0")
+        suite = root.find("testsuite")
+        self.assertIsNotNone(suite)
+        cases = suite.findall("testcase")
+        self.assertEqual(len(cases), 2)
 
     def test_failing_code_caught_with_exact_report(self) -> None:
         with tempfile.TemporaryDirectory(prefix="verivm-fail-") as tmp:

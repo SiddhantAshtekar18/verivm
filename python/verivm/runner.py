@@ -59,6 +59,7 @@ class MicroVMConfig:
 class VerificationReport:
     raw: dict[str, Any]
     markdown: str
+    junit_xml: str = ""
 
     @property
     def status(self) -> str:
@@ -106,6 +107,9 @@ class VerificationReport:
     def to_markdown(self) -> str:
         return self.markdown
 
+    def to_junit_xml(self) -> str:
+        return self.junit_xml
+
 
 @dataclass
 class MicroVM:
@@ -140,6 +144,7 @@ class MicroVM:
         with tempfile.TemporaryDirectory(prefix="verivm-py-") as tmp:
             rep_json = Path(tmp) / "report.json"
             rep_md = Path(tmp) / "report.md"
+            rep_junit = Path(tmp) / "report.xml"
 
             cmd = [
                 str(self.config.verivm_bin),
@@ -168,6 +173,8 @@ class MicroVM:
                 str(rep_json),
                 "--report-md",
                 str(rep_md),
+                "--report-junit",
+                str(rep_junit),
             ]
             if allow_network if allow_network is not None else self.config.allow_network:
                 cmd.append("--allow-network")
@@ -181,4 +188,5 @@ class MicroVM:
                 )
             raw = json.loads(rep_json.read_text(encoding="utf-8"))
             md = rep_md.read_text(encoding="utf-8") if rep_md.exists() else ""
-            return VerificationReport(raw=raw, markdown=md)
+            junit = rep_junit.read_text(encoding="utf-8") if rep_junit.exists() else ""
+            return VerificationReport(raw=raw, markdown=md, junit_xml=junit)

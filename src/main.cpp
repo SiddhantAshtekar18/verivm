@@ -66,6 +66,7 @@ void print_usage() {
               << "  --env KEY=VAL           guest env var (repeatable)\n"
               << "  --report-json <path>    write JSON report (or '-' for stdout)\n"
               << "  --report-md <path>      write Markdown report\n"
+              << "  --report-junit <path>   write JUnit XML report\n"
               << "  --allow-network         attach user-mode NIC (off by default)\n";
 }
 
@@ -107,6 +108,7 @@ int main(int argc, char* argv[]) {
     verivm::RunConfig cfg;
     std::string report_json_path;
     std::string report_md_path;
+    std::string report_junit_path;
 
     auto next_val = [&](int& idx, const char* flag) -> std::string {
         if (idx + 1 >= argc) {
@@ -142,6 +144,8 @@ int main(int argc, char* argv[]) {
             report_json_path = next_val(i, "--report-json");
         } else if (arg == "--report-md") {
             report_md_path = next_val(i, "--report-md");
+        } else if (arg == "--report-junit") {
+            report_junit_path = next_val(i, "--report-junit");
         } else if (arg == "--allow-network") {
             cfg.network_enabled = true;
         } else if (arg == "--env") {
@@ -215,6 +219,12 @@ int main(int argc, char* argv[]) {
     if (!report_md_path.empty()) {
         if (!write_text_file(report_md_path, md_str)) {
             std::cerr << "failed writing Markdown report to " << report_md_path << "\n";
+            return 4;
+        }
+    }
+    if (!report_junit_path.empty()) {
+        if (!write_text_file(report_junit_path, verivm::report_to_junit_xml(report))) {
+            std::cerr << "failed writing JUnit XML report to " << report_junit_path << "\n";
             return 4;
         }
     }
