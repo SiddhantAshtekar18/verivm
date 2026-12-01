@@ -215,7 +215,7 @@ bool prepare_workspace_disk(const RunConfig& config,
 
     const std::uint64_t required_mb = std::max<std::uint64_t>(
         config.workspace_size_mb,
-        (out.staged_bytes / (1024ULL * 1024ULL)) * 2ULL + 32ULL);
+        (out.staged_bytes / (1024ULL * 1024ULL)) * 2ULL + 12ULL);
 
     out.disk_image_path = (fs::path(out.temp_dir) / "workspace.ext4").string();
     const std::string size_arg = std::to_string(required_mb) + "M";
@@ -233,8 +233,13 @@ bool prepare_workspace_disk(const RunConfig& config,
                 ::close(devnull);
             }
         }
+        // Ephemeral single-run workspaces never need crash recovery journals or root-reserved blocks.
         const char* argv[] = {
             "mkfs.ext4",
+            "-O",
+            "^has_journal",
+            "-m",
+            "0",
             "-d",
             stage.c_str(),
             "-L",

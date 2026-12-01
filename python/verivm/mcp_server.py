@@ -32,6 +32,30 @@ TOOLS_SPEC = [
         },
     },
     {
+        "name": "verify_slice_in_kvm",
+        "description": (
+            "Execute a freestanding C++20 source or raw ELF/flat binary inside a sub-millisecond "
+            "KVM hardware VM slice with zero guest OS kernel and zero network access."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "src_or_bin": {
+                    "type": "string",
+                    "description": "Path to a freestanding C++20 slice file or compiled ELF/flat binary",
+                },
+                "input_text": {
+                    "type": "string",
+                    "description": "Optional input payload mapped read-only into guest slice memory",
+                    "default": "",
+                },
+                "timeout_ms": {"type": "integer", "description": "Slice timeout in ms", "default": 2000},
+                "memory_mb": {"type": "integer", "description": "Guest slice RAM in MiB", "default": 8},
+            },
+            "required": ["src_or_bin"],
+        },
+    },
+    {
         "name": "microvm_doctor",
         "description": "Check host KVM, QEMU microvm binary, guest kernel, and guest assets readiness.",
         "inputSchema": {
@@ -64,7 +88,7 @@ class VeriVmMcpServer:
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "verivm-mcp", "version": "0.1.0"},
+                    "serverInfo": {"name": "verivm-mcp", "version": "0.2.0"},
                 },
             }
 
@@ -96,6 +120,14 @@ class VeriVmMcpServer:
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
 
+    @staticmethod
+    def _format_report_result(report: Any) -> dict[str, Any]:
+        payload = report.to_markdown() + "\n### Raw JSON\n```json\n" + report.to_json() + "\n```\n"
+        return {
+            "content": [{"type": "text", "text": payload}],
+            "isError": not report.passed,
+        }
+
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "microvm_doctor":
             ok, text = self.vm.doctor()
@@ -113,11 +145,16 @@ class VeriVmMcpServer:
                 memory_mb=args.get("memory_mb"),
                 cpus=args.get("cpus"),
             )
-            payload = report.to_markdown() + "\n### Raw JSON\n```json\n" + report.to_json() + "\n```\n"
-            return {
-                "content": [{"type": "text", "text": payload}],
-                "isError": not report.passed,
-            }
+            return self._format_report_result(report)
+
+        if name == "verify_slice_in_kvm":
+            report = self.vm.verify_slice(
+                src_or_bin=args["src_or_bin"],
+                input_text=args.get("input_text", ""),
+                timeout_ms=int(args.get("timeout_ms", 2000)),
+                mem_mb=int(args.get("memory_mb", 8)),
+            )
+            return self._format_report_result(report)
 
         raise ValueError(f"Unknown tool: {name}")
 

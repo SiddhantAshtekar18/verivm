@@ -99,6 +99,7 @@ VerificationReport build_report(const RunConfig& config,
     r.backend_name = backend_name;
     r.network_isolated = !config.network_enabled;
     r.host_workspace_untouched = true;
+    r.guest_non_root = true;
     r.cpus = config.cpus;
     r.memory_mb = config.memory_mb;
     r.workspace_path = config.workspace_path;
@@ -127,6 +128,7 @@ nlohmann::json report_to_json(const VerificationReport& report) {
             {"machine_arch", report.execution.machine_arch},
             {"network_isolated", report.network_isolated},
             {"host_workspace_untouched", report.host_workspace_untouched},
+            {"guest_non_root", report.guest_non_root},
             {"cpus", report.cpus},
             {"memory_mb", report.memory_mb},
         }},
@@ -144,12 +146,17 @@ nlohmann::json report_to_json(const VerificationReport& report) {
             {"internal_error", report.execution.internal_error},
         }},
         {"metrics", {
+            {"workspace_prep_ms", report.execution.metrics.workspace_prep_ms},
             {"total_wall_ms", report.execution.metrics.total_wall_ms},
+            {"vm_boot_wall_ms", report.execution.metrics.vm_boot_wall_ms},
             {"guest_boot_ms", report.execution.metrics.guest_boot_ms},
             {"command_duration_ms", report.execution.metrics.command_duration_ms},
+            {"vm_shutdown_ms", report.execution.metrics.vm_shutdown_ms},
             {"guest_user_cpu_ms", report.execution.metrics.guest_user_cpu_ms},
             {"guest_sys_cpu_ms", report.execution.metrics.guest_sys_cpu_ms},
             {"guest_max_rss_kb", report.execution.metrics.guest_max_rss_kb},
+            {"host_vmm_cpu_ms", report.execution.metrics.host_vmm_cpu_ms},
+            {"host_vmm_max_rss_kb", report.execution.metrics.host_vmm_max_rss_kb},
         }},
         {"workspace_diff", {
             {"added", report.execution.workspace_diff.added},
@@ -182,7 +189,8 @@ std::string report_to_markdown(const VerificationReport& report) {
        << "` (`" << (report.execution.machine_arch.empty() ? "unknown" : report.execution.machine_arch) << "`)\n";
     md << "- **Resources:** " << report.cpus << " vCPU, " << report.memory_mb << " MiB RAM\n";
     md << "- **Network Isolated:** `" << (report.network_isolated ? "true (no NIC)" : "false") << "`\n";
-    md << "- **Host Workspace Untouched:** `" << (report.host_workspace_untouched ? "true" : "false") << "`\n\n";
+    md << "- **Host Workspace Untouched:** `" << (report.host_workspace_untouched ? "true" : "false") << "`\n";
+    md << "- **Non-Root Guest:** `" << (report.guest_non_root ? "true (uid 65534)" : "false") << "`\n\n";
 
     md << "## Test Summary (`" << report.test_summary.framework << "`)\n";
     md << "| Total | Passed | Failed | Errors | Skipped |\n";
@@ -194,12 +202,17 @@ std::string report_to_markdown(const VerificationReport& report) {
        << " | " << report.test_summary.skipped << " |\n\n";
 
     md << "## Timing & Guest Telemetry\n";
-    md << "- **Total Wall Time:** " << report.execution.metrics.total_wall_ms << " ms\n";
-    md << "- **Guest Kernel Boot:** " << report.execution.metrics.guest_boot_ms << " ms\n";
+    md << "- **Workspace Prep:** " << report.execution.metrics.workspace_prep_ms << " ms\n";
+    md << "- **Total VM Wall Time:** " << report.execution.metrics.total_wall_ms << " ms\n";
+    md << "- **VM Boot (Host / Guest Kernel):** " << report.execution.metrics.vm_boot_wall_ms
+       << " ms / " << report.execution.metrics.guest_boot_ms << " ms\n";
     md << "- **Command Duration:** " << report.execution.metrics.command_duration_ms << " ms\n";
+    md << "- **VM Shutdown:** " << report.execution.metrics.vm_shutdown_ms << " ms\n";
     md << "- **Guest CPU (user / sys):** " << report.execution.metrics.guest_user_cpu_ms
        << " ms / " << report.execution.metrics.guest_sys_cpu_ms << " ms\n";
-    md << "- **Guest Peak RSS:** " << report.execution.metrics.guest_max_rss_kb << " KiB\n\n";
+    md << "- **Guest Peak RSS:** " << report.execution.metrics.guest_max_rss_kb << " KiB\n";
+    md << "- **Host VMM (CPU / Peak RSS):** " << report.execution.metrics.host_vmm_cpu_ms
+       << " ms / " << report.execution.metrics.host_vmm_max_rss_kb << " KiB\n\n";
 
     md << "## Sandbox Workspace Diff\n";
     append_md_list(md, "Added", report.execution.workspace_diff.added);

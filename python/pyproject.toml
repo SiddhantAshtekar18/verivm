@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "verivm"
-version = "0.1.0"
+version = "0.2.0"
 description = "KVM microVM test runner for verifying AI-generated code changes in isolation"
 readme = "../README.md"
 requires-python = ">=3.10"

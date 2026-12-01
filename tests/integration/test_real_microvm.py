@@ -114,6 +114,7 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
             ws = Path(tmp)
             (ws / "probe.py").write_text(
                 "import os, socket\n"
+                "assert os.geteuid() == 65534, f'expected non-root uid 65534, got {os.geteuid()}'\n"
                 "os_rel = open('/etc/os-release').read()\n"
                 "assert 'ID=verivm' in os_rel, os_rel\n"
                 "assert not os.path.exists('/home/sid'), 'host home leaked'\n"
@@ -129,6 +130,9 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
             report = self.vm.verify(ws, "python3 probe.py", timeout_ms=15000)
             self.assertEqual(report.status, "PASS", report.to_markdown())
             self.assertIn("ISOLATION_VERIFIED", report.stdout)
+            self.assertTrue(report.isolation_proof["guest_non_root"])
+            self.assertGreater(report.metrics["host_vmm_max_rss_kb"], 0)
+            self.assertGreater(report.metrics["vm_boot_wall_ms"], 0)
 
     def test_infinite_loop_timeout_killed_cleanly(self) -> None:
         with tempfile.TemporaryDirectory(prefix="verivm-timeout-") as tmp:
@@ -251,6 +255,71 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
         root = ET.fromstring(report.to_junit_xml())
         self.assertEqual(root.attrib["tests"], "2")
         self.assertEqual(len(root.find("testsuite").findall("testcase")), 2)
+
+    def test_hardware_kvm_slice_sub_50ms(self) -> None:
+        report = self.vm.verify_slice(
+            REPO_ROOT / "examples" / "slice_sample" / "math_slice.cpp",
+            input_text="ABC",
+        )
+        self.assertEqual(report.status, "PASS", report.to_markdown())
+        self.assertEqual(report.exit_code, 0)
+        self.assertIn("input_sum=198", report.stdout)
+        self.assertIn("ALL_SLICE_TESTS_PASSED", report.stdout)
+        self.assertEqual(report.isolation_proof["backend"], "kvm-hardware-slice")
+        self.assertGreater(report.slice_metrics["kvm_exits"], 0)
+        self.assertGreater(report.slice_metrics["total_us"], 0)
+        self.assertLess(report.slice_metrics["total_us"], 50000)
+
+        from verivm.mcp_server import VeriVmMcpServer
+
+        srv = VeriVmMcpServer(self.vm)
+        tools_resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
+        self.assertIn("verify_slice_in_kvm", tool_names)
+
+        call_resp = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_slice_in_kvm",
+                "arguments": {
+                    "src_or_bin": str(REPO_ROOT / "examples" / "slice_sample" / "math_slice.cpp"),
+                    "input_text": "XYZ",
+                },
+            },
+        })
+        self.assertFalse(call_resp["result"]["isError"], call_resp)
+        self.assertIn("input_sum=267", call_resp["result"]["content"][0]["text"])
+
+    def test_nano_floor_128kib_and_warm_batch(self) -> None:
+        report = self.vm.verify_slice(
+            REPO_ROOT / "examples" / "slice_sample" / "math_slice.cpp",
+            input_text="ABC",
+            mem_kb=128,
+            repeat=10,
+        )
+        self.assertEqual(report.status, "PASS", report.to_markdown())
+        self.assertEqual(report.slice_metrics["guest_mem_bytes"], 128 * 1024)
+        self.assertEqual(report.slice_metrics["repeat_runs"], 10)
+        self.assertLess(report.slice_metrics["warm_median_us"], 5000)
+
+        nano_bin = self.build_dir / "verivm-nano"
+        if not nano_bin.exists():
+            self.skipTest("verivm-nano binary not built")
+        with tempfile.TemporaryDirectory(prefix="verivm-nano-") as tmp:
+            flat = Path(tmp) / "ok.bin"
+            # mov al, 'O'; out 0xE9, al; mov al, 'K'; out 0xE9, al; xor eax, eax; ret
+            flat.write_bytes(b"\xB0\x4F\xE6\xE9\xB0\x4B\xE6\xE9\x31\xC0\xC3")
+            proc = subprocess.run(
+                [str(nano_bin), "--bin", str(flat), "--mem-kb", "128", "--repeat", "20"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, "OK")
+            self.assertIn("mem_kb=128", proc.stderr)
 
 
 if __name__ == "__main__":

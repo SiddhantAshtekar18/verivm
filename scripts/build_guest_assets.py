@@ -350,11 +350,20 @@ def build_rootfs(out_path: Path, profile: str = "minimal", include_site_packages
         (stage / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n")
         (stage / "etc/group").write_text("root:x:0:\nnogroup:x:65534:\n")
         (stage / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
-        (stage / "etc/os-release").write_text(f'NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.1.0"\nPROFILE={profile}\n')
+        (stage / "etc/os-release").write_text(f'NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.2.0"\nPROFILE={profile}\n')
 
-        payload_mb = max(32, int((dir_size_bytes(stage) / (1024 * 1024)) * 1.45) + 24)
+        strip_bin = shutil.which("strip")
+        if strip_bin:
+            elf_paths = [
+                p for p in (stage / "usr").rglob("*")
+                if p.is_file() and not p.is_symlink() and (p.suffix == ".so" or ".so." in p.name or p.parent.name == "bin")
+            ]
+            if elf_paths:
+                subprocess.run([strip_bin, "--strip-unneeded", *map(str, elf_paths)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+        payload_mb = max(24, int((dir_size_bytes(stage) / (1024 * 1024)) * 1.22) + 8)
         subprocess.run(
-            ["mkfs.ext4", "-d", str(stage), "-L", "verivm-rootfs", "-q", "-F", str(out_path), f"{payload_mb}M"],
+            ["mkfs.ext4", "-O", "^has_journal", "-m", "0", "-d", str(stage), "-L", "verivm-rootfs", "-q", "-F", str(out_path), f"{payload_mb}M"],
             check=True,
         )
 

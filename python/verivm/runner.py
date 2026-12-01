@@ -31,9 +31,11 @@ class MicroVMConfig:
     kernel_path: Path | None = None
     cpus: int = 1
     memory_mb: int = 256
-    workspace_mb: int = 64
+    workspace_mb: int = 16
     timeout_ms: int = 15000
     boot_timeout_ms: int = 10000
+    max_procs: int = 128
+    max_output_kb: int = 1024
     allow_network: bool = False
 
     def __post_init__(self) -> None:
@@ -101,6 +103,10 @@ class VerificationReport:
     def isolation_proof(self) -> dict[str, Any]:
         return dict(self.raw.get("isolation_proof", {}))
 
+    @property
+    def slice_metrics(self) -> dict[str, Any]:
+        return dict(self.raw.get("slice_metrics", {}))
+
     def to_json(self, indent: int = 2) -> str:
         return json.dumps(self.raw, indent=indent)
 
@@ -125,6 +131,68 @@ class MicroVM:
         )
         return proc.returncode == 0, proc.stdout + proc.stderr
 
+    def _run_report_cmd(self, cmd_base: list[str]) -> VerificationReport:
+        with tempfile.TemporaryDirectory(prefix="verivm-py-") as tmp:
+            rep_json = Path(tmp) / "report.json"
+            rep_md = Path(tmp) / "report.md"
+            rep_junit = Path(tmp) / "report.xml"
+            cmd = [
+                *cmd_base,
+                "--report-json",
+                str(rep_json),
+                "--report-md",
+                str(rep_md),
+                "--report-junit",
+                str(rep_junit),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if not rep_json.exists():
+                raise RuntimeError(
+                    f"verivm failed before writing report (rc={proc.returncode}): {proc.stderr.strip()}"
+                )
+            raw = json.loads(rep_json.read_text(encoding="utf-8"))
+            md = rep_md.read_text(encoding="utf-8") if rep_md.exists() else ""
+            junit = rep_junit.read_text(encoding="utf-8") if rep_junit.exists() else ""
+            return VerificationReport(raw=raw, markdown=md, junit_xml=junit)
+
+    def verify_slice(
+        self,
+        src_or_bin: str | Path,
+        *,
+        input_text: str = "",
+        mem_mb: int = 8,
+        mem_kb: int | None = None,
+        timeout_ms: int = 2000,
+        repeat: int = 1,
+        is_binary: bool | None = None,
+    ) -> VerificationReport:
+        target = Path(src_or_bin).resolve()
+        if is_binary is None:
+            is_binary = target.suffix in {".bin", ".elf"}
+            if not is_binary and target.is_file():
+                with target.open("rb") as fh:
+                    is_binary = fh.read(4) == b"\x7fELF"
+        flag = "--bin" if is_binary else "--src"
+        cmd = [
+            str(self.config.verivm_bin),
+            "slice",
+            flag,
+            str(target),
+            "--input",
+            input_text,
+            "--mem-mb",
+            str(mem_mb),
+            "--timeout-ms",
+            str(timeout_ms),
+            "--max-output-kb",
+            str(self.config.max_output_kb),
+        ]
+        if mem_kb is not None:
+            cmd.extend(["--mem-kb", str(mem_kb)])
+        if repeat > 1:
+            cmd.extend(["--repeat", str(repeat)])
+        return self._run_report_cmd(cmd)
+
     def verify(
         self,
         workspace: str | Path,
@@ -146,11 +214,7 @@ class MicroVM:
         if env:
             merged_env.update(env)
 
-        with tempfile.TemporaryDirectory(prefix="verivm-py-") as tmp:
-            rep_json = Path(tmp) / "report.json"
-            rep_md = Path(tmp) / "report.md"
-            rep_junit = Path(tmp) / "report.xml"
-
+        with tempfile.TemporaryDirectory(prefix="verivm-py-patch-") as tmp:
             effective_patch: Path | None = Path(patch_path).resolve() if patch_path is not None else None
             if patch_text is not None:
                 effective_patch = Path(tmp) / "changes.patch"
@@ -179,12 +243,10 @@ class MicroVM:
                 str(timeout_ms if timeout_ms is not None else self.config.timeout_ms),
                 "--boot-timeout-ms",
                 str(self.config.boot_timeout_ms),
-                "--report-json",
-                str(rep_json),
-                "--report-md",
-                str(rep_md),
-                "--report-junit",
-                str(rep_junit),
+                "--max-procs",
+                str(self.config.max_procs),
+                "--max-output-kb",
+                str(self.config.max_output_kb),
             ]
             if effective_patch is not None:
                 cmd.extend(["--patch", str(effective_patch)])
@@ -192,13 +254,4 @@ class MicroVM:
                 cmd.append("--allow-network")
             for k, v in merged_env.items():
                 cmd.extend(["--env", f"{k}={v}"])
-
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            if not rep_json.exists():
-                raise RuntimeError(
-                    f"verivm failed before writing report (rc={proc.returncode}): {proc.stderr.strip()}"
-                )
-            raw = json.loads(rep_json.read_text(encoding="utf-8"))
-            md = rep_md.read_text(encoding="utf-8") if rep_md.exists() else ""
-            junit = rep_junit.read_text(encoding="utf-8") if rep_junit.exists() else ""
-            return VerificationReport(raw=raw, markdown=md, junit_xml=junit)
+            return self._run_report_cmd(cmd)
