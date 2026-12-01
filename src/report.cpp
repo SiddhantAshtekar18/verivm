@@ -71,12 +71,12 @@ TestFrameworkSummary parse_test_output(const std::string& stdout_text,
         return summary;
     }
 
-    static const std::regex ctest_re(R"(tests passed,\s+(\d+)\s+tests failed out of\s+(\d+))");
+    static const std::regex ctest_re(R"((\d+)%\s+tests passed(?:,\s+(\d+)\s+tests? failed)?\s+out of\s+(\d+))");
     if (std::regex_search(combined, m, ctest_re)) {
         summary.framework = "ctest";
         summary.detected = true;
-        summary.failed = std::stoi(m[1].str());
-        summary.total = std::stoi(m[2].str());
+        summary.failed = m[2].matched ? std::stoi(m[2].str()) : 0;
+        summary.total = std::stoi(m[3].str());
         summary.passed = std::max(0, summary.total - summary.failed);
         return summary;
     }
@@ -257,6 +257,8 @@ std::vector<JunitCase> extract_junit_cases(const VerificationReport& report) {
         R"(^([^\s()]+)\s+\(([^)]+)\)\s+\.\.\.\s+(ok|FAIL|ERROR|skipped.*)$)");
     static const std::regex pytest_line(
         R"(^([^\s:]+::[^\s]+)\s+(PASSED|FAILED|ERROR|SKIPPED)(?:\s|$))");
+    static const std::regex ctest_line(
+        R"(^\s*\d+/\d+\s+Test\s+#\d+:\s+([^\s]+)\s+\.+\s+(Passed|\*\*\*Failed|Skipped).*)");
 
     while (std::getline(lines, line)) {
         if (!line.empty() && line.back() == '\r') {
@@ -281,6 +283,12 @@ std::vector<JunitCase> extract_junit_cases(const VerificationReport& report) {
             else if (status_tok == "ERROR") outcome = "error";
             else if (status_tok == "SKIPPED") outcome = "skipped";
             cases.push_back({cls, nm, outcome, status_tok});
+        } else if (std::regex_match(line, m, ctest_line)) {
+            const std::string status_tok = m[2].str();
+            std::string outcome = "ok";
+            if (status_tok == "***Failed") outcome = "fail";
+            else if (status_tok == "Skipped") outcome = "skipped";
+            cases.push_back({"ctest", m[1].str(), outcome, status_tok});
         }
     }
 

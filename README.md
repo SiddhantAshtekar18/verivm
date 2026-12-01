@@ -33,12 +33,13 @@ ctest --test-dir build --output-on-failure
 ./build/verivm doctor
 ```
 
-Build the rootless guest initramfs and `rootfs.ext4`:
+Build the rootless guest initramfs and `rootfs.ext4` (use `--profile cpp` to include `g++`, `cmake`, `ninja`, and `ctest`):
 
 ```bash
 python3 scripts/build_guest_assets.py \
   --out build/assets \
-  --guest-agent build/verivm-guest-agent
+  --guest-agent build/verivm-guest-agent \
+  --profile minimal
 ```
 
 ## Run a Verification Job

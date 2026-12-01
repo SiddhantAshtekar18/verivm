@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add `--profile cpp` to `scripts/build_guest_assets.py` (packages `g++`/`gcc`, binutils, `make`, `ninja`, `cmake`, `ctest`, and core C/C++/Linux headers so C++ repos compile and test inside KVM).
+- Fix CTest summary and JUnit testcase parsing for CMake 4.x (`100% tests passed out of N` without `, 0 tests failed`).
 - Add `CMakeLists.txt` `install()` targets, static release build option (`-DVERIVM_STATIC=ON`), `scripts/package_release.sh`, and `.github/workflows/release.yml` to publish Linux x86_64 release tarballs with SHA-256 checksums.
 - Support ephemeral `--patch <file>` verification (`patch_text`/`patch_path` in Python SDK and `patch` in MCP `verify_code_in_microvm`) applied only inside the microVM staging copy.
 - Add JUnit XML report emission (`--report-junit` CLI flag, `report_to_junit_xml`, and `VerificationReport.to_junit_xml()`).

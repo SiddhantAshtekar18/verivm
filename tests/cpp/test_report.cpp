@@ -34,6 +34,16 @@ TEST(ReportParserTest, ParsesUnittestPytestAndCtest) {
     EXPECT_EQ(ct.framework, "ctest");
     EXPECT_EQ(ct.passed, 6);
     EXPECT_EQ(ct.failed, 0);
+
+    const auto ct4 = verivm::parse_test_output(
+        "100% tests passed out of 2\n",
+        "",
+        0);
+    EXPECT_TRUE(ct4.detected);
+    EXPECT_EQ(ct4.framework, "ctest");
+    EXPECT_EQ(ct4.total, 2);
+    EXPECT_EQ(ct4.passed, 2);
+    EXPECT_EQ(ct4.failed, 0);
 }
 
 TEST(ReportBuilderTest, RendersJsonAndMarkdown) {
