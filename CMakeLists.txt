@@ -6,6 +6,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(VERIVM_SANITIZERS "Enable ASan and UBSan" OFF)
+option(VERIVM_BUILD_TESTS "Build C++ unit tests" ON)
+
+find_package(nlohmann_json CONFIG REQUIRED)
 
 set(VERIVM_WARN_FLAGS -Wall -Wextra -Wpedantic)
 set(VERIVM_SAN_FLAGS)
@@ -13,6 +16,26 @@ if(VERIVM_SANITIZERS)
   set(VERIVM_SAN_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer)
 endif()
 
+add_library(verivm_core STATIC
+  src/wire_protocol.cpp
+)
+target_include_directories(verivm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(verivm_core PUBLIC nlohmann_json::nlohmann_json)
+target_compile_options(verivm_core PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
+target_link_options(verivm_core PUBLIC ${VERIVM_SAN_FLAGS})
+
 add_executable(verivm src/main.cpp)
+target_link_libraries(verivm PRIVATE verivm_core)
 target_compile_options(verivm PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
 target_link_options(verivm PRIVATE ${VERIVM_SAN_FLAGS})
+
+if(VERIVM_BUILD_TESTS)
+  enable_testing()
+  find_package(GTest REQUIRED)
+  add_executable(verivm_tests tests/cpp/test_wire_protocol.cpp)
+  target_link_libraries(verivm_tests PRIVATE verivm_core GTest::gtest_main)
+  target_compile_options(verivm_tests PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
+  target_link_options(verivm_tests PRIVATE ${VERIVM_SAN_FLAGS})
+  include(GoogleTest)
+  gtest_discover_tests(verivm_tests)
+endif()
