@@ -9,6 +9,7 @@ namespace verivm {
 
 struct RunConfig {
     std::string workspace_path;
+    std::string patch_path;
     std::string command;
     std::string kernel_path;
     std::string initrd_path;

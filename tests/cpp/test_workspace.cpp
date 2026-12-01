@@ -49,4 +49,58 @@ TEST(WorkspacePackerTest, PacksFilesSkipsSymlinksAndCleansUp) {
     fs::remove_all(temp_src);
 }
 
+TEST(WorkspacePackerTest, AppliesPatchInStagingAndRejectsPathTraversal) {
+    const fs::path base = fs::temp_directory_path() / "verivm-test-patch";
+    fs::remove_all(base);
+    const fs::path src = base / "src";
+    fs::create_directories(src);
+    {
+        std::ofstream(src / "calc.py") << "def add(a, b):\n    return a - b\n";
+    }
+
+    const fs::path good_patch = base / "fix.patch";
+    {
+        std::ofstream(good_patch) << "--- a/calc.py\n"
+                                  << "+++ b/calc.py\n"
+                                  << "@@ -1,2 +1,2 @@\n"
+                                  << " def add(a, b):\n"
+                                  << "-    return a - b\n"
+                                  << "+    return a + b\n";
+    }
+
+    verivm::RunConfig cfg;
+    cfg.workspace_path = src.string();
+    cfg.patch_path = good_patch.string();
+    cfg.workspace_size_mb = 8;
+
+    {
+        verivm::PreparedWorkspace ws;
+        std::string err;
+        ASSERT_TRUE(verivm::prepare_workspace_disk(cfg, ws, err)) << err;
+        EXPECT_TRUE(fs::exists(ws.disk_image_path));
+    }
+
+    // Source file on host must stay untouched.
+    std::ifstream in(src / "calc.py");
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("return a - b"), std::string::npos);
+
+    const fs::path bad_patch = base / "evil.patch";
+    {
+        std::ofstream(bad_patch) << "--- a/../../escape.txt\n"
+                                 << "+++ b/../../escape.txt\n"
+                                 << "@@ -0,0 +1 @@\n"
+                                 << "+pwned\n";
+    }
+    cfg.patch_path = bad_patch.string();
+    {
+        verivm::PreparedWorkspace ws;
+        std::string err;
+        EXPECT_FALSE(verivm::prepare_workspace_disk(cfg, ws, err));
+        EXPECT_NE(err.find("git apply failed"), std::string::npos);
+    }
+
+    fs::remove_all(base);
+}
+
 }  // namespace
