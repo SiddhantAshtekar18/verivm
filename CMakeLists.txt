@@ -17,6 +17,7 @@ if(VERIVM_SANITIZERS)
 endif()
 
 add_library(verivm_core STATIC
+  src/assets.cpp
   src/wire_protocol.cpp
   src/workspace.cpp
   src/qemu_backend.cpp
@@ -43,6 +44,7 @@ if(VERIVM_BUILD_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
   add_executable(verivm_tests
+    tests/cpp/test_assets.cpp
     tests/cpp/test_wire_protocol.cpp
     tests/cpp/test_workspace.cpp
     tests/cpp/test_qemu_backend.cpp
