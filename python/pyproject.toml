@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verivm"
+version = "0.1.0"
+description = "KVM microVM test runner for verifying AI-generated code changes in isolation"
+readme = "../README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+dependencies = []
+
+[project.scripts]
+verivm-mcp = "verivm.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]

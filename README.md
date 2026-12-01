@@ -1,13 +1,70 @@
 # verivm
 
-Lightweight KVM microVM test runner in C++20 and Python for verifying code changes inside an isolated guest kernel.
+KVM microVM test runner in C++20 and Python for verifying code changes inside an isolated guest kernel.
 
-Work in progress: building out the core runtime step by step on Linux (`/dev/kvm` + QEMU `microvm`).
+When an AI coding tool (or local script) edits code, `verivm` packs a rootless copy of the workspace into an ephemeral `ext4` image, boots a disposable Linux guest via `qemu-system-x86_64 -M microvm` over `/dev/kvm` with networking disabled by default, runs the test suite, and returns a structured JSON/Markdown report without touching the host directory.
+
+## Requirements (Linux)
+
+- `/dev/kvm` read/write access and `qemu-system-x86_64`
+- C++20 toolchain (`g++`/`clang++`, `cmake`, `ninja`, `nlohmann_json`, `gtest`)
+- `e2fsprogs` (`mkfs.ext4`), `cpio`, `gzip`, `python3`
 
 ## Build
 
 ```bash
-cmake -B build -G Ninja
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
+ctest --test-dir build --output-on-failure
 ./build/verivm doctor
 ```
+
+Build the rootless guest initramfs and `rootfs.ext4`:
+
+```bash
+python3 scripts/build_guest_assets.py \
+  --out build/assets \
+  --guest-agent build/verivm-guest-agent
+```
+
+## Run a Verification Job
+
+```bash
+./build/verivm run \
+  --workspace ./examples/sample_repo \
+  --cmd "python3 -m unittest discover -s tests -v" \
+  --initrd build/assets/initrd.img \
+  --rootfs build/assets/rootfs.ext4 \
+  --report-json report.json \
+  --report-md report.md
+```
+
+## Python SDK & MCP Server
+
+```python
+from verivm import MicroVM, MicroVMConfig
+
+vm = MicroVM(MicroVMConfig.from_build_dir("./build"))
+report = vm.verify("./examples/sample_repo", "python3 -m unittest discover -s tests -v")
+print(report.status, report.test_summary)
+```
+
+Start the stdio MCP server (`verify_code_in_microvm`, `microvm_doctor`):
+
+```bash
+PYTHONPATH=python python3 -m verivm.mcp_server --build-dir ./build
+```
+
+## Integration Tests & Sanitizers
+
+```bash
+# Real KVM end-to-end suite (pass/fail, workspace diff, isolation, timeout kill, MCP)
+PYTHONPATH=python python3 -m unittest discover -s tests/integration -v
+
+# ASan + UBSan build
+cmake -B build-san -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVERIVM_SANITIZERS=ON
+cmake --build build-san
+ctest --test-dir build-san --output-on-failure
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the isolation model and wire protocol, and [CHANGELOG.md](CHANGELOG.md) for release notes.
