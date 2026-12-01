@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "python"))
+
+from verivm import MicroVM, MicroVMConfig  # noqa: E402
+
+
+def resolve_build_dir() -> Path:
+    env_dir = os.environ.get("VERIVM_BUILD_DIR")
+    if env_dir:
+        return Path(env_dir)
+    return REPO_ROOT / "build"
+
+
+class RealMicroVmIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.build_dir = resolve_build_dir()
+        cls.vm = MicroVM(MicroVMConfig.from_build_dir(cls.build_dir))
+        ok, diag = cls.vm.doctor()
+        if not ok:
+            raise RuntimeError(f"host not ready for KVM integration tests:\n{diag}")
+
+    def test_passing_suite_and_report_parsing(self) -> None:
+        report = self.vm.verify(
+            workspace=REPO_ROOT / "examples" / "sample_repo",
+            command="python3 -m unittest discover -s tests -v",
+            timeout_ms=15000,
+        )
+        self.assertEqual(report.status, "PASS", report.to_markdown())
+        self.assertTrue(report.passed)
+        self.assertEqual(report.exit_code, 0)
+        self.assertFalse(report.timed_out)
+        self.assertTrue(report.isolation_proof["network_isolated"])
+        self.assertTrue(report.isolation_proof["host_workspace_untouched"])
+        self.assertTrue(bool(report.isolation_proof["kernel_release"]))
+        self.assertEqual(report.test_summary["framework"], "python-unittest")
+        self.assertEqual(report.test_summary["total"], 2)
+        self.assertEqual(report.test_summary["passed"], 2)
+        self.assertEqual(report.test_summary["failed"], 0)
+        self.assertGreater(report.metrics["total_wall_ms"], 0)
+
+    def test_failing_code_caught_with_exact_report(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="verivm-fail-") as tmp:
+            ws = Path(tmp)
+            (ws / "buggy.py").write_text("def mul(a, b):\n    return a + b\n")
+            (ws / "test_buggy.py").write_text(
+                "import unittest\n"
+                "from buggy import mul\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertEqual(mul(0, 0), 0)\n"
+                "    def test_broken(self):\n"
+                "        self.assertEqual(mul(3, 4), 12)\n"
+            )
+            report = self.vm.verify(ws, "python3 -m unittest -v", timeout_ms=15000)
+            self.assertEqual(report.status, "FAIL")
+            self.assertFalse(report.passed)
+            self.assertEqual(report.exit_code, 1)
+            self.assertEqual(report.test_summary["framework"], "python-unittest")
+            self.assertEqual(report.test_summary["total"], 2)
+            self.assertEqual(report.test_summary["passed"], 1)
+            self.assertEqual(report.test_summary["failed"], 1)
+
+    def test_host_workspace_untouched_and_diff_captured(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="verivm-diff-") as tmp:
+            ws = Path(tmp)
+            keep_file = ws / "keep.txt"
+            mod_file = ws / "calc.py"
+            del_file = ws / "to_delete.txt"
+            keep_file.write_text("unchanged\n")
+            mod_file.write_text("VALUE = 1\n")
+            del_file.write_text("bye\n")
+
+            cmd = (
+                "python3 -c \""
+                "from pathlib import Path; "
+                "Path('created.txt').write_text('new'); "
+                "Path('calc.py').write_text('VALUE = 999\\n'); "
+                "Path('to_delete.txt').unlink()"
+                "\""
+            )
+            report = self.vm.verify(ws, cmd, timeout_ms=15000)
+            self.assertEqual(report.status, "PASS", report.to_markdown())
+            self.assertEqual(report.workspace_diff["added"], ["created.txt"])
+            self.assertEqual(report.workspace_diff["modified"], ["calc.py"])
+            self.assertEqual(report.workspace_diff["deleted"], ["to_delete.txt"])
+
+            self.assertFalse((ws / "created.txt").exists())
+            self.assertEqual(mod_file.read_text(), "VALUE = 1\n")
+            self.assertTrue(del_file.exists())
+            self.assertEqual(keep_file.read_text(), "unchanged\n")
+
+    def test_network_and_host_filesystem_isolation(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="verivm-iso-") as tmp:
+            ws = Path(tmp)
+            (ws / "probe.py").write_text(
+                "import os, socket\n"
+                "os_rel = open('/etc/os-release').read()\n"
+                "assert 'ID=verivm' in os_rel, os_rel\n"
+                "assert not os.path.exists('/home/sid'), 'host home leaked'\n"
+                "net_blocked = False\n"
+                "try:\n"
+                "    s = socket.create_connection(('1.1.1.1', 80), timeout=1)\n"
+                "    s.close()\n"
+                "except OSError:\n"
+                "    net_blocked = True\n"
+                "assert net_blocked, 'network was reachable'\n"
+                "print('ISOLATION_VERIFIED')\n"
+            )
+            report = self.vm.verify(ws, "python3 probe.py", timeout_ms=15000)
+            self.assertEqual(report.status, "PASS", report.to_markdown())
+            self.assertIn("ISOLATION_VERIFIED", report.stdout)
+
+    def test_infinite_loop_timeout_killed_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="verivm-timeout-") as tmp:
+            ws = Path(tmp)
+            report = self.vm.verify(ws, "python3 -c 'while True: pass'", timeout_ms=1000)
+            self.assertEqual(report.status, "TIMEOUT", report.to_markdown())
+            self.assertTrue(report.timed_out)
+            self.assertEqual(report.exit_code, 124)
+
+    def test_mcp_server_end_to_end(self) -> None:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(REPO_ROOT / "python")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "verivm.mcp_server", "--build-dir", str(self.build_dir)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            requests = [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "verify_code_in_microvm",
+                        "arguments": {
+                            "workspace": str(REPO_ROOT / "examples" / "sample_repo"),
+                            "command": "python3 -m unittest discover -s tests -v",
+                        },
+                    },
+                },
+            ]
+            for req in requests:
+                proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+
+            lines = [json.loads(line) for line in proc.stdout if line.strip()]
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[0]["id"], 1)
+            self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "verivm-mcp")
+
+            tool_names = [t["name"] for t in lines[1]["result"]["tools"]]
+            self.assertIn("verify_code_in_microvm", tool_names)
+            self.assertIn("microvm_doctor", tool_names)
+
+            call_res = lines[2]["result"]
+            self.assertFalse(call_res["isError"], call_res)
+            self.assertIn("# VeriVM Verification Report: `PASS`", call_res["content"][0]["text"])
+        finally:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+            proc.wait(timeout=20)
+            self.assertEqual(proc.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

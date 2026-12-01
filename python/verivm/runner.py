@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+def detect_host_kernel() -> str:
+    release = os.uname().release
+    candidate = Path("/usr/lib/modules") / release / "vmlinuz"
+    if candidate.exists():
+        return str(candidate)
+    mod_root = Path("/usr/lib/modules")
+    if mod_root.exists():
+        for entry in sorted(mod_root.iterdir()):
+            kern = entry / "vmlinuz"
+            if kern.exists():
+                return str(kern)
+    raise FileNotFoundError("could not locate a guest vmlinuz under /usr/lib/modules")
+
+
+@dataclass
+class MicroVMConfig:
+    verivm_bin: Path
+    initrd_path: Path
+    rootfs_path: Path
+    kernel_path: Path | None = None
+    cpus: int = 1
+    memory_mb: int = 256
+    workspace_mb: int = 64
+    timeout_ms: int = 15000
+    boot_timeout_ms: int = 10000
+    allow_network: bool = False
+
+    def __post_init__(self) -> None:
+        self.verivm_bin = Path(self.verivm_bin)
+        self.initrd_path = Path(self.initrd_path)
+        self.rootfs_path = Path(self.rootfs_path)
+        if self.kernel_path is None:
+            self.kernel_path = Path(detect_host_kernel())
+        else:
+            self.kernel_path = Path(self.kernel_path)
+
+    @classmethod
+    def from_build_dir(cls, build_dir: str | Path) -> "MicroVMConfig":
+        bdir = Path(build_dir)
+        return cls(
+            verivm_bin=bdir / "verivm",
+            initrd_path=bdir / "assets" / "initrd.img",
+            rootfs_path=bdir / "assets" / "rootfs.ext4",
+        )
+
+
+@dataclass
+class VerificationReport:
+    raw: dict[str, Any]
+    markdown: str
+
+    @property
+    def status(self) -> str:
+        return str(self.raw.get("status", "VM_ERROR"))
+
+    @property
+    def passed(self) -> bool:
+        return self.status == "PASS"
+
+    @property
+    def exit_code(self) -> int:
+        return int(self.raw.get("execution", {}).get("exit_code", -1))
+
+    @property
+    def timed_out(self) -> bool:
+        return bool(self.raw.get("execution", {}).get("timed_out", False))
+
+    @property
+    def stdout(self) -> str:
+        return str(self.raw.get("execution", {}).get("stdout", ""))
+
+    @property
+    def stderr(self) -> str:
+        return str(self.raw.get("execution", {}).get("stderr", ""))
+
+    @property
+    def metrics(self) -> dict[str, Any]:
+        return dict(self.raw.get("metrics", {}))
+
+    @property
+    def workspace_diff(self) -> dict[str, list[str]]:
+        return dict(self.raw.get("workspace_diff", {}))
+
+    @property
+    def test_summary(self) -> dict[str, Any]:
+        return dict(self.raw.get("test_summary", {}))
+
+    @property
+    def isolation_proof(self) -> dict[str, Any]:
+        return dict(self.raw.get("isolation_proof", {}))
+
+    def to_json(self, indent: int = 2) -> str:
+        return json.dumps(self.raw, indent=indent)
+
+    def to_markdown(self) -> str:
+        return self.markdown
+
+
+@dataclass
+class MicroVM:
+    config: MicroVMConfig
+    default_env: dict[str, str] = field(default_factory=dict)
+
+    def doctor(self) -> tuple[bool, str]:
+        proc = subprocess.run(
+            [str(self.config.verivm_bin), "doctor"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0, proc.stdout + proc.stderr
+
+    def verify(
+        self,
+        workspace: str | Path,
+        command: str,
+        *,
+        env: dict[str, str] | None = None,
+        timeout_ms: int | None = None,
+        cpus: int | None = None,
+        memory_mb: int | None = None,
+        allow_network: bool | None = None,
+    ) -> VerificationReport:
+        ws_path = Path(workspace).resolve()
+        merged_env = dict(self.default_env)
+        if env:
+            merged_env.update(env)
+
+        with tempfile.TemporaryDirectory(prefix="verivm-py-") as tmp:
+            rep_json = Path(tmp) / "report.json"
+            rep_md = Path(tmp) / "report.md"
+
+            cmd = [
+                str(self.config.verivm_bin),
+                "run",
+                "--workspace",
+                str(ws_path),
+                "--cmd",
+                command,
+                "--kernel",
+                str(self.config.kernel_path),
+                "--initrd",
+                str(self.config.initrd_path),
+                "--rootfs",
+                str(self.config.rootfs_path),
+                "--cpus",
+                str(cpus if cpus is not None else self.config.cpus),
+                "--mem-mb",
+                str(memory_mb if memory_mb is not None else self.config.memory_mb),
+                "--workspace-mb",
+                str(self.config.workspace_mb),
+                "--timeout-ms",
+                str(timeout_ms if timeout_ms is not None else self.config.timeout_ms),
+                "--boot-timeout-ms",
+                str(self.config.boot_timeout_ms),
+                "--report-json",
+                str(rep_json),
+                "--report-md",
+                str(rep_md),
+            ]
+            if allow_network if allow_network is not None else self.config.allow_network:
+                cmd.append("--allow-network")
+            for k, v in merged_env.items():
+                cmd.extend(["--env", f"{k}={v}"])
+
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if not rep_json.exists():
+                raise RuntimeError(
+                    f"verivm failed before writing report (rc={proc.returncode}): {proc.stderr.strip()}"
+                )
+            raw = json.loads(rep_json.read_text(encoding="utf-8"))
+            md = rep_md.read_text(encoding="utf-8") if rep_md.exists() else ""
+            return VerificationReport(raw=raw, markdown=md)
