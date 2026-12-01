@@ -47,6 +47,45 @@ DEFAULT_TOOLS = [
     "awk",
 ]
 
+CPP_TOOLS = [
+    "gcc",
+    "g++",
+    "cc",
+    "c++",
+    "as",
+    "ld",
+    "ld.bfd",
+    "ar",
+    "nm",
+    "ranlib",
+    "strip",
+    "objcopy",
+    "make",
+    "ninja",
+    "cmake",
+    "ctest",
+]
+
+CPP_INCLUDE_DIRS = [
+    "c++",
+    "linux",
+    "asm",
+    "asm-generic",
+    "sys",
+    "bits",
+    "gnu",
+    "arpa",
+    "netinet",
+    "net",
+    "rpc",
+    "scsi",
+    "x86_64-linux-gnu",
+    "aarch64-linux-gnu",
+    "gtest",
+    "gmock",
+    "nlohmann",
+]
+
 PYTHON_SKIP_DIRS = {
     "test",
     "__pycache__",
@@ -66,7 +105,10 @@ def resolve_binary_closure(binaries: list[Path]) -> set[Path]:
             continue
         files.add(bin_path)
         files.add(bin_path.resolve())
-        out = subprocess.check_output(["ldd", str(bin_path.resolve())], text=True)
+        try:
+            out = subprocess.check_output(["ldd", str(bin_path.resolve())], text=True, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            continue
         for line in out.splitlines():
             for token in line.split():
                 if token.startswith("/") and os.path.exists(token):
@@ -74,6 +116,91 @@ def resolve_binary_closure(binaries: list[Path]) -> set[Path]:
                     files.add(p)
                     files.add(p.resolve())
     return files
+
+
+def copy_tree_filtered(src_dir: Path, dst_dir: Path) -> None:
+    if not src_dir.exists():
+        return
+    for root_dir, _, files in os.walk(src_dir):
+        rel_sub = Path(root_dir).relative_to(src_dir)
+        target_dir = dst_dir / rel_sub
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for fname in files:
+            src_file = Path(root_dir) / fname
+            dst_file = target_dir / fname
+            if src_file.is_symlink():
+                if not dst_file.exists() and not dst_file.is_symlink():
+                    dst_file.symlink_to(os.readlink(src_file))
+            elif src_file.is_file() and not dst_file.exists():
+                shutil.copy2(src_file, dst_file)
+
+
+def populate_cpp_toolchain(stage: Path) -> None:
+    if not shutil.which("g++"):
+        raise RuntimeError("g++ is required to build --profile cpp guest rootfs")
+
+    # 1. Core C/C++/POSIX/Linux headers without unrelated desktop SDK headers.
+    inc_src = Path("/usr/include")
+    inc_dst = stage / "usr/include"
+    inc_dst.mkdir(parents=True, exist_ok=True)
+    for entry in inc_src.iterdir():
+        if entry.is_file():
+            copy_with_parent(entry, stage)
+    for sub in CPP_INCLUDE_DIRS:
+        copy_tree_filtered(inc_src / sub, inc_dst / sub)
+
+    # 2. GCC internal compiler binaries, crt objects, and static/runtime archives.
+    cc1plus_out = subprocess.check_output(["g++", "-print-file-name=cc1plus"], text=True).strip()
+    if cc1plus_out and Path(cc1plus_out).exists():
+        gcc_dir = Path(cc1plus_out).parent
+        exec_bins: list[Path] = []
+        for item in gcc_dir.iterdir():
+            if item.name in ("lto1", "g++-mapper-server"):
+                continue
+            if item.is_dir():
+                copy_tree_filtered(item, stage / map_stage_rel(item))
+            elif item.is_file():
+                copy_with_parent(item, stage)
+                if os.access(item, os.X_OK):
+                    exec_bins.append(item)
+        for dep in sorted(resolve_binary_closure(exec_bins)):
+            copy_with_parent(dep, stage)
+
+    # 3. C runtime startup objects and shared/script libraries (libc.so, libm.so, libstdc++.so, gtest).
+    crt1_out = subprocess.check_output(["g++", "-print-file-name=crt1.o"], text=True).strip()
+    if crt1_out and Path(crt1_out).exists():
+        lib_dir = Path(crt1_out).parent
+        for prefix in (
+            "crt",
+            "Scrt",
+            "rcrt",
+            "Mcrt",
+            "gcrt",
+            "libc.so",
+            "libc_nonshared.a",
+            "libm.so",
+            "libm-",
+            "libmvec",
+            "libpthread",
+            "libdl",
+            "librt",
+            "libstdc++",
+            "libgcc_s",
+            "libgtest",
+            "libgmock",
+        ):
+            for match in lib_dir.glob(f"{prefix}*"):
+                if match.is_file():
+                    copy_with_parent(match, stage)
+
+    # 4. CMake modules and GTest/nlohmann CMake configs if installed.
+    for cmake_share in Path("/usr/share").glob("cmake*"):
+        if cmake_share.is_dir():
+            copy_tree_filtered(cmake_share, stage / cmake_share.relative_to("/"))
+    for pkg_cfg in ("/usr/lib/cmake/GTest", "/usr/share/cmake/nlohmann_json"):
+        p = Path(pkg_cfg)
+        if p.exists():
+            copy_tree_filtered(p, stage / p.relative_to("/"))
 
 
 def map_stage_rel(abs_path: Path) -> Path:
@@ -149,9 +276,13 @@ def dir_size_bytes(path: Path) -> int:
     return total
 
 
-def build_rootfs(out_path: Path, include_site_packages: bool = False) -> None:
+def build_rootfs(out_path: Path, profile: str = "minimal", include_site_packages: bool = False) -> None:
+    tools = list(DEFAULT_TOOLS)
+    if profile == "cpp":
+        tools.extend(CPP_TOOLS)
+
     resolved_bins: list[Path] = []
-    for name in DEFAULT_TOOLS:
+    for name in tools:
         found = shutil.which(name)
         if found:
             resolved_bins.append(Path(found))
@@ -213,12 +344,15 @@ def build_rootfs(out_path: Path, include_site_packages: bool = False) -> None:
                 if not s.startswith(stage_str) and "lib-dynload" not in s:
                     copy_with_parent(src, stage)
 
+        if profile == "cpp":
+            populate_cpp_toolchain(stage)
+
         (stage / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n")
         (stage / "etc/group").write_text("root:x:0:\nnogroup:x:65534:\n")
         (stage / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
-        (stage / "etc/os-release").write_text('NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.1.0"\n')
+        (stage / "etc/os-release").write_text(f'NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.1.0"\nPROFILE={profile}\n')
 
-        payload_mb = max(32, int((dir_size_bytes(stage) / (1024 * 1024)) * 1.45) + 16)
+        payload_mb = max(32, int((dir_size_bytes(stage) / (1024 * 1024)) * 1.45) + 24)
         subprocess.run(
             ["mkfs.ext4", "-d", str(stage), "-L", "verivm-rootfs", "-q", "-F", str(out_path), f"{payload_mb}M"],
             check=True,
@@ -229,6 +363,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build VeriVM initrd.img and rootfs.ext4")
     parser.add_argument("--out", required=True, type=Path, help="Output directory")
     parser.add_argument("--guest-agent", required=True, type=Path, help="Static verivm-guest-agent path")
+    parser.add_argument("--profile", choices=["minimal", "cpp"], default="minimal", help="Guest toolchain profile")
     parser.add_argument("--include-site-packages", action="store_true", help="Include host Python site-packages")
     args = parser.parse_args()
 
@@ -237,10 +372,10 @@ def main() -> int:
     rootfs_path = args.out / "rootfs.ext4"
 
     build_initrd(args.guest_agent, initrd_path)
-    build_rootfs(rootfs_path, include_site_packages=args.include_site_packages)
+    build_rootfs(rootfs_path, profile=args.profile, include_site_packages=args.include_site_packages)
 
     print(f"built {initrd_path} ({initrd_path.stat().st_size / (1024 * 1024):.2f} MiB)")
-    print(f"built {rootfs_path} ({rootfs_path.stat().st_size / (1024 * 1024):.2f} MiB)")
+    print(f"built {rootfs_path} ({rootfs_path.stat().st_size / (1024 * 1024):.2f} MiB, profile={args.profile})")
     return 0
 
 

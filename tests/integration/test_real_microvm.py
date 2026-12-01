@@ -228,6 +228,30 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
             self.assertEqual(patched_report.status, "PASS", patched_report.to_markdown())
             self.assertEqual((ws / "calc.py").read_text(), buggy_src)
 
+    def test_cpp_guest_profile_compiles_and_runs_ctest(self) -> None:
+        cpp_assets = self.build_dir / "assets-cpp"
+        if not (cpp_assets / "rootfs.ext4").exists():
+            self.skipTest("assets-cpp/rootfs.ext4 not built")
+        cpp_cfg = MicroVMConfig(
+            verivm_bin=self.build_dir / "verivm",
+            initrd_path=cpp_assets / "initrd.img",
+            rootfs_path=cpp_assets / "rootfs.ext4",
+            memory_mb=512,
+            timeout_ms=25000,
+        )
+        cpp_vm = MicroVM(cpp_cfg)
+        report = cpp_vm.verify(
+            REPO_ROOT / "examples" / "cpp_sample",
+            "cmake -B /tmp/b -G Ninja && cmake --build /tmp/b && ctest --test-dir /tmp/b --output-on-failure",
+        )
+        self.assertEqual(report.status, "PASS", report.to_markdown())
+        self.assertEqual(report.test_summary["framework"], "ctest")
+        self.assertEqual(report.test_summary["total"], 2)
+        self.assertEqual(report.test_summary["passed"], 2)
+        root = ET.fromstring(report.to_junit_xml())
+        self.assertEqual(root.attrib["tests"], "2")
+        self.assertEqual(len(root.find("testsuite").findall("testcase")), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
