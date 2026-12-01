@@ -17,5 +17,6 @@ VerificationReport build_report(const RunConfig& config,
 
 nlohmann::json report_to_json(const VerificationReport& report);
 std::string report_to_markdown(const VerificationReport& report);
+std::string report_to_junit_xml(const VerificationReport& report);
 
 }  // namespace verivm
