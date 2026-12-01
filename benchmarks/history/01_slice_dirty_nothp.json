@@ -1,0 +1,82 @@
+{
+  "label": "01_slice_dirty_nothp",
+  "kvm_slice": {
+    "nano_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 10.87,
+        "p50": 12.035,
+        "p95": 17.968,
+        "p99": 19.711,
+        "max": 20.147,
+        "mean": 13.07,
+        "stdev": 2.492
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 1616.0,
+        "p50": 1680.0,
+        "p95": 1680.0,
+        "p99": 1680.0,
+        "max": 1680.0,
+        "mean": 1667.2,
+        "stdev": 26.499
+      }
+    },
+    "verivm_slice_cold_128kib": {
+      "wall_ms": {
+        "n": 15,
+        "min": 11.825,
+        "p50": 13.729,
+        "p95": 19.017,
+        "p99": 19.605,
+        "max": 19.752,
+        "mean": 14.711,
+        "stdev": 2.499
+      },
+      "max_rss_kb": {
+        "n": 15,
+        "min": 4908.0,
+        "p50": 5172.0,
+        "p95": 5212.0,
+        "p99": 5212.0,
+        "max": 5212.0,
+        "mean": 5109.6,
+        "stdev": 101.315
+      }
+    },
+    "nano_warm_1000_raw": "verivm-nano repeat=1000 mem_kb=128 setup_us=416 warm_min_us=37 warm_median_us=39 warm_max_us=123 batch_total_us=43212",
+    "cpp_slice_warm_100_128kib": {
+      "batch_total_us": 1420,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 131072,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 4,
+      "total_us": 9,
+      "warm_max_us": 15,
+      "warm_median_us": 9,
+      "warm_min_us": 9
+    },
+    "cpp_slice_warm_100_4mib": {
+      "batch_total_us": 1367,
+      "exec_us": 5,
+      "faulted": false,
+      "guest_mem_bytes": 4194304,
+      "kvm_exits": 1,
+      "repeat_runs": 100,
+      "setup_us": 4,
+      "total_us": 9,
+      "warm_max_us": 14,
+      "warm_median_us": 9,
+      "warm_min_us": 9
+    },
+    "nano_4mib_live_smaps_kb": {
+      "Rss": 876,
+      "Pss": 868,
+      "Private_Dirty": 868,
+      "AnonHugePages": 0
+    }
+  }
+}

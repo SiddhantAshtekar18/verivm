@@ -165,4 +165,78 @@ TEST(KvmSliceTest, RunsMinimal128KiBSliceAndResetsDirtyMemoryAcrossBatch) {
     EXPECT_LT(results.back().total_us, 5000ULL);
 }
 
+TEST(KvmSliceTest, TrapsPageTableAndReadOnlyTrampolineWrites) {
+    if (!kvm_available()) {
+        GTEST_SKIP() << "/dev/kvm unavailable";
+    }
+
+    // Attempt write to unmapped page table page 0x4000: mov qword ptr [0x4000], 0; ret
+    const std::vector<std::uint8_t> pt_write = {
+        0x48, 0xC7, 0x04, 0x25, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xC3,
+    };
+    verivm::KvmSliceBackend backend;
+    verivm::SliceConfig cfg;
+    cfg.payload_bytes = pt_write;
+    cfg.memory_kb = 128;
+    cfg.timeout_ms = 500;
+    const auto res_pt = backend.run_slice(cfg);
+    EXPECT_TRUE(res_pt.vm_started);
+    EXPECT_TRUE(res_pt.faulted);
+    EXPECT_NE(res_pt.exit_code, 0);
+
+    // Attempt write to read-only return trampoline 0x6000 (enforced by CR0.WP):
+    // mov byte ptr [0x6000], 0xCC; ret
+    const std::vector<std::uint8_t> tramp_write = {
+        0xC6, 0x04, 0x25, 0x00, 0x60, 0x00, 0x00, 0xCC,
+        0xC3,
+    };
+    cfg.payload_bytes = tramp_write;
+    const auto res_tramp = backend.run_slice(cfg);
+    EXPECT_TRUE(res_tramp.vm_started);
+    EXPECT_TRUE(res_tramp.faulted);
+    EXPECT_NE(res_tramp.exit_code, 0);
+}
+
+TEST(KvmSliceTest, ResetsFourMiBDirtyPagesAndScrubsInputsAcrossBatch) {
+    if (!kvm_available()) {
+        GTEST_SKIP() << "/dev/kvm unavailable";
+    }
+
+    // Reads input[0] (or 0 if len == 0), then dirties high memory at 0x200000 (2 MiB)
+    // and mutates a byte there before returning old value + input[0].
+    //   xor eax, eax
+    //   test rsi, rsi
+    //   jz +3
+    //   movzx eax, byte ptr [rdi]
+    //   mov ebx, 0x200000
+    //   add eax, [rbx]
+    //   mov dword ptr [rbx], 99
+    //   ret
+    const std::vector<std::uint8_t> code = {
+        0x31, 0xC0,
+        0x48, 0x85, 0xF6,
+        0x74, 0x03,
+        0x0F, 0xB6, 0x07,
+        0xBB, 0x00, 0x00, 0x20, 0x00,
+        0x03, 0x03,
+        0xC7, 0x03, 0x63, 0x00, 0x00, 0x00,
+        0xC3,
+    };
+
+    verivm::KvmSliceBackend backend;
+    verivm::SliceConfig cfg;
+    cfg.payload_bytes = code;
+    cfg.memory_mb = 4;
+    cfg.timeout_ms = 500;
+
+    std::vector<std::vector<std::uint8_t>> inputs = {{'A'}, {}, {'B'}, {}};
+    const auto results = backend.run_slice_batch(cfg, inputs);
+    ASSERT_EQ(results.size(), 4U);
+    EXPECT_EQ(results[0].exit_code, 'A');
+    EXPECT_EQ(results[1].exit_code, 0);
+    EXPECT_EQ(results[2].exit_code, 'B');
+    EXPECT_EQ(results[3].exit_code, 0);
+}
+
 }  // namespace

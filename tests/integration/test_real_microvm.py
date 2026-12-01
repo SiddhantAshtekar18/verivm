@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -320,6 +321,174 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout, "OK")
             self.assertIn("mem_kb=128", proc.stderr)
+
+    def test_slice_pool_daemon_sub_ms_and_cross_payload_isolation(self) -> None:
+        import time
+
+        sliced_bin = self.build_dir / "verivm-sliced"
+        if not sliced_bin.exists():
+            self.skipTest("verivm-sliced binary not built")
+        with tempfile.TemporaryDirectory(prefix="verivm-sliced-test-") as tmp:
+            td = Path(tmp)
+            sock = td / "slice.sock"
+            mut_bin = td / "mut.bin"
+            # Reads dword at 0x14000, increments it, stores back, returns old+1 (must ALWAYS be 1 across resets).
+            mut_bin.write_bytes(b"\xBB\x00\x40\x01\x00\x8B\x03\xFF\xC0\x89\x03\xC3")
+
+            srv = subprocess.Popen(
+                [str(sliced_bin), "--socket", str(sock), "--slots", "2", "--mem-kb", "256"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                deadline = time.monotonic() + 3.0
+                while not sock.exists() and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertTrue(sock.exists(), "verivm-sliced failed creating socket")
+
+                # 1. Run compiled C++ math_slice via pool
+                r1 = self.vm.verify_slice(
+                    REPO_ROOT / "examples" / "slice_sample" / "math_slice.cpp",
+                    input_text="ABC",
+                    pool_socket=sock,
+                )
+                self.assertEqual(r1.status, "PASS", r1.to_markdown())
+                self.assertIn("input_sum=198", r1.stdout)
+                self.assertLess(r1.slice_metrics["total_us"], 10000)
+
+                # 2. Swap to a different binary that mutates 0x14000 twice; dirty state must reset every run.
+                r2 = self.vm.verify_slice(mut_bin, is_binary=True, pool_socket=sock)
+                self.assertEqual(r2.exit_code, 1)
+                r3 = self.vm.verify_slice(mut_bin, is_binary=True, pool_socket=sock)
+                self.assertEqual(r3.exit_code, 1)
+                self.assertLess(r3.slice_metrics["exec_us"], 1000)
+            finally:
+                srv.terminate()
+                srv.wait(timeout=5)
+
+    def test_cow_snapshot_restore_and_isolation(self) -> None:
+        ws = REPO_ROOT / "examples" / "sample_repo"
+        with tempfile.TemporaryDirectory(prefix="verivm-snap-") as tmp:
+            # First run builds immutable CoW template (vmstate + base RAM file).
+            r1 = self.vm.verify(
+                workspace=ws,
+                command="python3 -m unittest discover -s tests -v",
+                memory_mb=128,
+                snapshot_dir=tmp,
+            )
+            self.assertEqual(r1.status, "PASS", r1.to_markdown())
+            self.assertTrue(r1.isolation_proof["guest_non_root"])
+            self.assertTrue(r1.isolation_proof["network_isolated"])
+            self.assertTrue(r1.isolation_proof["host_workspace_untouched"])
+
+            # Subsequent CoW clones must restore fast, reseed urandom uniquely, and enforce UID 65534.
+            rand_cmd = (
+                "python3 -c 'import os; print(\"UID\", os.getuid()); "
+                "print(\"RAND\", os.urandom(16).hex())' && "
+                "python3 -m unittest discover -s tests -v"
+            )
+            r2 = self.vm.verify(workspace=ws, command=rand_cmd, memory_mb=128, snapshot_dir=tmp)
+            r3 = self.vm.verify(workspace=ws, command=rand_cmd, memory_mb=128, snapshot_dir=tmp)
+            for r in (r2, r3):
+                self.assertEqual(r.status, "PASS", r.to_markdown())
+                self.assertIn("UID 65534", r.stdout)
+                self.assertLess(r.metrics["vm_boot_wall_ms"], 250)
+            rand2 = [ln for ln in r2.stdout.splitlines() if ln.startswith("RAND ")][0]
+            rand3 = [ln for ln in r3.stdout.splitlines() if ln.startswith("RAND ")][0]
+            self.assertNotEqual(rand2, rand3)
+
+            # Applying a breaking patch inside one CoW clone must isolate cleanly from the host and template.
+            bad_patch = (
+                "--- a/calc.py\n"
+                "+++ b/calc.py\n"
+                "@@ -1,3 +1,3 @@\n"
+                " def add(a: int, b: int) -> int:\n"
+                "-    return a + b\n"
+                "+    return a - b\n"
+                " \n"
+            )
+            r4 = self.vm.verify(
+                workspace=ws,
+                command="python3 -m unittest discover -s tests -v",
+                patch_text=bad_patch,
+                memory_mb=128,
+                snapshot_dir=tmp,
+            )
+            self.assertEqual(r4.status, "FAIL")
+            self.assertTrue(r4.isolation_proof["host_workspace_untouched"])
+
+    def test_warm_qemu_pool_dispatch_and_single_use(self) -> None:
+        pool_bin = self.build_dir / "verivm-pool"
+        if not pool_bin.exists():
+            self.skipTest("verivm-pool binary not built")
+        ws = REPO_ROOT / "examples" / "sample_repo"
+        with tempfile.TemporaryDirectory(prefix="verivm-qpool-") as tmp:
+            sock = Path(tmp) / "vm.sock"
+            snap_dir = Path(tmp) / "snaps"
+            srv = subprocess.Popen(
+                [
+                    str(pool_bin),
+                    "--socket",
+                    str(sock),
+                    "--slots",
+                    "2",
+                    "--mem-mb",
+                    "128",
+                    "--snapshot-dir",
+                    str(snap_dir),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 15.0
+                while not sock.exists():
+                    if time.monotonic() >= deadline or srv.poll() is not None:
+                        self.fail("verivm-pool did not create socket in time")
+                    time.sleep(0.05)
+
+                r1 = self.vm.verify(
+                    workspace=ws,
+                    command="python3 -m unittest discover -s tests -v",
+                    memory_mb=128,
+                    vm_pool_socket=sock,
+                )
+                self.assertEqual(r1.status, "PASS", r1.to_markdown())
+                self.assertEqual(r1.metrics["vm_boot_wall_ms"], 0)
+                self.assertTrue(r1.isolation_proof["guest_non_root"])
+
+                # Leave guest-side filesystem artifacts in slot A; next job gets a fresh single-use slot.
+                r2 = self.vm.verify(
+                    workspace=ws,
+                    command="touch /tmp/pool_marker && echo '# dirty' >> calc.py",
+                    memory_mb=128,
+                    vm_pool_socket=sock,
+                )
+                self.assertEqual(r2.status, "PASS", r2.to_markdown())
+                self.assertIn("calc.py", r2.workspace_diff["modified"])
+
+                # Verify single-use isolation (no leaked /tmp/pool_marker or mutated workspace) and fast dispatch.
+                time.sleep(0.25)
+                r3 = self.vm.verify(
+                    workspace=ws,
+                    command="test ! -e /tmp/pool_marker && true",
+                    memory_mb=128,
+                    vm_pool_socket=sock,
+                )
+                self.assertEqual(r3.status, "PASS", r3.stderr)
+                self.assertLess(r3.metrics["total_wall_ms"], 60)
+
+                r4 = self.vm.verify(
+                    workspace=ws,
+                    command="python3 -m unittest discover -s tests -v",
+                    memory_mb=128,
+                    vm_pool_socket=sock,
+                )
+                self.assertEqual(r4.status, "PASS", r4.to_markdown())
+            finally:
+                srv.terminate()
+                srv.wait(timeout=5)
 
 
 if __name__ == "__main__":
