@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Auto-discover `initrd.img` and `rootfs.ext4` from `VERIVM_ASSETS_DIR`, `<exe_dir>/assets`, and `~/.cache/verivm/assets` (`--initrd` and `--rootfs` are now optional).
+- Show discovered guest asset paths in `verivm doctor`.
+
 ## [0.1.0] - 2026-12-01
 
 - C++20 KVM microVM runner (`verivm`) using `qemu-system-x86_64 -M microvm` and `VmmBackend` abstraction.

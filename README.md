@@ -33,11 +33,11 @@ python3 scripts/build_guest_assets.py \
 ./build/verivm run \
   --workspace ./examples/sample_repo \
   --cmd "python3 -m unittest discover -s tests -v" \
-  --initrd build/assets/initrd.img \
-  --rootfs build/assets/rootfs.ext4 \
   --report-json report.json \
   --report-md report.md
 ```
+
+`verivm run` auto-detects the guest kernel, `initrd.img`, and `rootfs.ext4` from `VERIVM_ASSETS_DIR`, `<exe_dir>/assets`, or `~/.cache/verivm/assets` unless overridden with `--kernel`, `--initrd`, or `--rootfs`.
 
 ## Python SDK & MCP Server
 
