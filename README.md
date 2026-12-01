@@ -1,8 +1,11 @@
 # verivm
 
-KVM microVM test runner in C++20 and Python for verifying code changes inside an isolated guest kernel.
+KVM microVM and hardware VM slice verification runner in C++20 and Python for running untrusted tests and freestanding workloads in strong isolation.
 
-When an AI coding tool (or local script) edits code, `verivm` packs a rootless copy of the workspace into an ephemeral `ext4` image, boots a disposable Linux guest via `qemu-system-x86_64 -M microvm` over `/dev/kvm` with networking disabled by default, runs the test suite, and returns a structured JSON/Markdown report without touching the host directory.
+When an AI coding tool (or local script) edits code, `verivm` offers two hardware-isolated `/dev/kvm` execution modes without touching the host directory:
+
+1. **Full Linux MicroVM (`verivm run`)**: Packs a rootless ephemeral `ext4` copy of the workspace, boots a disposable Linux kernel via `qemu-system-x86_64 -M microvm` with networking disabled by default, drops guest execution to non-root `uid/gid 65534` with kernel `RLIMIT` guards, and returns structured JSON, Markdown, and JUnit XML reports.
+2. **Hardware KVM Slice (`verivm slice`)**: Launches a minimal Hyperlight-style 64-bit KVM vCPU directly over `/dev/kvm` (no guest Linux kernel, no QEMU, no filesystem) for sub-millisecond execution of freestanding C++20 functions or raw ELF/flat machine-code binaries.
 
 ## Requirements (Linux)
 
@@ -64,6 +67,19 @@ Verify a proposed patch inside the microVM without modifying the host repo:
 
 `verivm run` auto-detects the guest kernel, `initrd.img`, and `rootfs.ext4` from `VERIVM_ASSETS_DIR`, `<exe_dir>/assets`, or `~/.cache/verivm/assets` unless overridden with `--kernel`, `--initrd`, or `--rootfs`.
 
+## Run a Hardware KVM Slice (No Guest OS Kernel)
+
+Run a freestanding C++20 slice directly inside `/dev/kvm` with `0xE9`/`0xEA`/`0xF4` port I/O, unmapped page-0 NULL guard, and microsecond watchdog preemption:
+
+```bash
+./build/verivm slice \
+  --src ./examples/slice_sample/math_slice.cpp \
+  --input "ABC" \
+  --report-json -
+```
+
+Or run a precompiled freestanding ELF binary (`--bin slice.elf`) to skip compilation overhead cleanly under ~1 ms inside KVM.
+
 ## Python SDK & MCP Server
 
 ```python
@@ -72,12 +88,31 @@ from verivm import MicroVM, MicroVMConfig
 vm = MicroVM(MicroVMConfig.from_build_dir("./build"))
 report = vm.verify("./examples/sample_repo", "python3 -m unittest discover -s tests -v")
 print(report.status, report.test_summary)
+
+slice_report = vm.verify_slice("./examples/slice_sample/math_slice.cpp", input_text="ABC")
+print(slice_report.status, slice_report.slice_metrics)
 ```
 
-Start the stdio MCP server (`verify_code_in_microvm`, `microvm_doctor`):
+Start the stdio MCP server (`verify_code_in_microvm`, `verify_slice_in_kvm`, `microvm_doctor`):
 
 ```bash
 PYTHONPATH=python python3 -m verivm.mcp_server --build-dir ./build
+```
+
+## Performance (Cold MicroVM vs Hardware KVM Slice)
+
+Measured on Linux KVM (`7.3.6-arch1-2` host kernel, `QEMU 11.1.3 -M microvm`) using [scripts/benchmark.py](scripts/benchmark.py) and `verivm slice --bin`:
+
+| Mode & Workload | Guest/Slice Setup (median) | Execution Time (median) | End-to-End CLI Wall (median) |
+| :--- | ---: | ---: | ---: |
+| `verivm slice --bin math_slice.elf` (10 runs) | **0.64 ms** (`644 us`) | **0.38 ms** (`381 us`) | **14.5 ms** (`1.04 ms` VM slice total) |
+| `verivm run` — `true` (5 cold QEMU runs) | 180.0 ms | 3.0 ms | 453.1 ms (`448.0 ms` VM wall) |
+| `verivm run` — `unittest discover` (5 cold QEMU runs) | 180.0 ms | 278.0 ms | 723.3 ms (`718.0 ms` VM wall) |
+
+Run locally:
+
+```bash
+python3 scripts/benchmark.py --runs 5
 ```
 
 ## Integration Tests & Sanitizers

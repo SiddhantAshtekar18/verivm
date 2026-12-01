@@ -17,10 +17,12 @@ struct RunConfig {
     std::string qemu_binary = "qemu-system-x86_64";
     std::uint32_t cpus = 1;
     std::uint32_t memory_mb = 256;
-    std::uint32_t workspace_size_mb = 64;
+    std::uint32_t workspace_size_mb = 16;
     std::uint32_t timeout_ms = 15000;
     std::uint32_t boot_timeout_ms = 10000;
     std::uint32_t max_output_bytes = 1024 * 1024;
+    std::uint32_t max_procs = 128;
+    std::uint32_t max_fsize_mb = 256;
     bool network_enabled = false;
     std::map<std::string, std::string> env;
     std::vector<std::string> ignore_patterns = {
@@ -35,12 +37,17 @@ struct WorkspaceDiff {
 };
 
 struct ResourceMetrics {
+    std::uint64_t workspace_prep_ms = 0;
     std::uint64_t total_wall_ms = 0;
+    std::uint64_t vm_boot_wall_ms = 0;
     std::uint64_t guest_boot_ms = 0;
     std::uint64_t command_duration_ms = 0;
+    std::uint64_t vm_shutdown_ms = 0;
     std::uint64_t guest_user_cpu_ms = 0;
     std::uint64_t guest_sys_cpu_ms = 0;
     std::uint64_t guest_max_rss_kb = 0;
+    std::uint64_t host_vmm_cpu_ms = 0;
+    std::uint64_t host_vmm_max_rss_kb = 0;
 };
 
 struct TestFrameworkSummary {
@@ -74,6 +81,7 @@ struct VerificationReport {
     std::string backend_name;
     bool network_isolated = true;
     bool host_workspace_untouched = true;
+    bool guest_non_root = true;
     std::uint32_t cpus = 1;
     std::uint32_t memory_mb = 256;
     std::string workspace_path;

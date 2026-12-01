@@ -11,6 +11,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <sstream>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -48,21 +49,34 @@ std::string read_tail_file(const fs::path& p, std::size_t max_bytes = 4096) {
     return content;
 }
 
-void kill_and_reap(pid_t pgid) {
+void record_vmm_rusage(const struct rusage& ru, ResourceMetrics& metrics) {
+    metrics.host_vmm_cpu_ms =
+        static_cast<std::uint64_t>(ru.ru_utime.tv_sec) * 1000ULL +
+        static_cast<std::uint64_t>(ru.ru_utime.tv_usec) / 1000ULL +
+        static_cast<std::uint64_t>(ru.ru_stime.tv_sec) * 1000ULL +
+        static_cast<std::uint64_t>(ru.ru_stime.tv_usec) / 1000ULL;
+    metrics.host_vmm_max_rss_kb = static_cast<std::uint64_t>(ru.ru_maxrss);
+}
+
+void kill_and_reap(pid_t pgid, ResourceMetrics& metrics) {
     if (pgid <= 0) {
         return;
     }
+    struct rusage ru {};
     ::kill(-pgid, SIGTERM);
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 25; ++i) {
         int st = 0;
-        if (::waitpid(pgid, &st, WNOHANG) == pgid) {
+        if (::wait4(pgid, &st, WNOHANG, &ru) == pgid) {
+            record_vmm_rusage(ru, metrics);
             return;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     ::kill(-pgid, SIGKILL);
     int st = 0;
-    ::waitpid(pgid, &st, 0);
+    if (::wait4(pgid, &st, 0, &ru) == pgid) {
+        record_vmm_rusage(ru, metrics);
+    }
 }
 
 int connect_unix_socket_with_wait(const std::string& sock_path,
@@ -74,7 +88,6 @@ int connect_unix_socket_with_wait(const std::string& sock_path,
     qemu_exited_early = false;
 
     while (std::chrono::steady_clock::now() < deadline) {
-        // Detect immediate QEMU launch failures instead of spinning for the full boot timeout.
         int st = 0;
         const pid_t w = ::waitpid(qemu_pid, &st, WNOHANG);
         if (w == qemu_pid) {
@@ -100,7 +113,7 @@ int connect_unix_socket_with_wait(const std::string& sock_path,
                 ::close(fd);
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
     err = "timed out waiting for QEMU microVM virtio-serial socket";
@@ -140,9 +153,10 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
     const std::string ws_drive = "id=ws,file=" + workspace_disk_path + ",format=raw,if=none";
     const std::string chardev_agent = "socket,id=agent,path=" + sock_path + ",server=on,wait=off";
 
+    // Keep rtc=on on microvm so standard distro kernels avoid ~2.3s of rtc_cmos probe timeouts.
     std::vector<std::string> argv_storage = {
         config.qemu_binary,
-        "-M", "microvm,pcie=on,acpi=on",
+        "-M", "microvm,pcie=on,acpi=on,rtc=on,pit=off,pic=off",
         "-accel", "kvm",
         "-cpu", "host",
         "-smp", smp_str,
@@ -151,6 +165,15 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
         "-no-reboot",
         "-nodefaults",
         "-serial", "stdio",
+    };
+
+    constexpr const char* kQbootPath = "/usr/share/qemu/bios-microvm.bin";
+    if (fs::is_regular_file(kQbootPath, ec)) {
+        argv_storage.push_back("-bios");
+        argv_storage.push_back(kQbootPath);
+    }
+
+    argv_storage.insert(argv_storage.end(), {
         "-drive", rootfs_drive,
         "-device", "virtio-blk-pci,drive=rootfs",
         "-drive", ws_drive,
@@ -160,8 +183,8 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
         "-device", "virtserialport,chardev=agent,name=verivm.agent",
         "-kernel", config.kernel_path,
         "-initrd", config.initrd_path,
-        "-append", "console=ttyS0 quiet panic=-1",
-    };
+        "-append", "console=ttyS0 quiet panic=-1 edd=off audit=0 tsc=reliable no_timer_check",
+    });
 
     if (config.network_enabled) {
         argv_storage.push_back("-netdev");
@@ -211,7 +234,7 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
         sock_path, pid, config.boot_timeout_ms, qemu_exited_early, err);
     if (agent_fd < 0) {
         if (!qemu_exited_early) {
-            kill_and_reap(pid);
+            kill_and_reap(pid, res.metrics);
         }
         const std::string log_tail = read_tail_file(qemu_log_path);
         res.internal_error = err + (log_tail.empty() ? "" : ("\nQEMU log:\n" + log_tail));
@@ -221,17 +244,20 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
     nlohmann::json hello;
     if (!read_frame(agent_fd, config.boot_timeout_ms, hello, err)) {
         ::close(agent_fd);
-        kill_and_reap(pid);
+        kill_and_reap(pid, res.metrics);
         const std::string log_tail = read_tail_file(qemu_log_path);
         res.internal_error = "failed reading guest HELLO: " + err +
                              (log_tail.empty() ? "" : ("\nQEMU log:\n" + log_tail));
         return res;
     }
 
+    const auto hello_time = std::chrono::steady_clock::now();
     res.vm_started = true;
     res.kernel_release = hello.value("kernel_release", "");
     res.machine_arch = hello.value("machine", "");
     res.metrics.guest_boot_ms = hello.value("guest_boot_ms", std::uint64_t{0});
+    res.metrics.vm_boot_wall_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(hello_time - wall_start).count());
 
     nlohmann::json env_obj = nlohmann::json::object();
     for (const auto& [k, v] : config.env) {
@@ -243,22 +269,23 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
         {"command", config.command},
         {"timeout_ms", config.timeout_ms},
         {"max_output_bytes", config.max_output_bytes},
+        {"max_procs", config.max_procs},
+        {"max_fsize_mb", config.max_fsize_mb},
         {"env", env_obj},
     };
 
     if (!write_frame(agent_fd, job, 3000, err)) {
         ::close(agent_fd);
-        kill_and_reap(pid);
+        kill_and_reap(pid, res.metrics);
         res.internal_error = "failed sending RUN_JOB to guest: " + err;
         return res;
     }
 
-    // Host watchdog allows guest timeout + grace window to flush output and compute diffs.
     const std::uint32_t host_wait_ms = config.timeout_ms + 4000U;
     nlohmann::json result_msg;
     if (!read_frame(agent_fd, host_wait_ms, result_msg, err)) {
         ::close(agent_fd);
-        kill_and_reap(pid);
+        kill_and_reap(pid, res.metrics);
         res.timed_out = true;
         res.host_watchdog_triggered = true;
         res.exit_code = 124;
@@ -280,6 +307,12 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
     res.metrics.guest_sys_cpu_ms = result_msg.value("sys_cpu_ms", std::uint64_t{0});
     res.metrics.guest_max_rss_kb = result_msg.value("max_rss_kb", std::uint64_t{0});
 
+    const auto ack_start = std::chrono::steady_clock::now();
+    const nlohmann::json ack = {{"type", "ack"}};
+    std::string ack_err;
+    write_frame(agent_fd, ack, 1000, ack_err);
+    ::close(agent_fd);
+
     if (result_msg.contains("added") && result_msg["added"].is_array()) {
         res.workspace_diff.added = result_msg["added"].get<std::vector<std::string>>();
     }
@@ -290,26 +323,25 @@ ExecutionResult QemuMicrovmBackend::execute(const RunConfig& config,
         res.workspace_diff.deleted = result_msg["deleted"].get<std::vector<std::string>>();
     }
 
-    const nlohmann::json ack = {{"type", "ack"}};
-    std::string ack_err;
-    write_frame(agent_fd, ack, 1000, ack_err);
-    ::close(agent_fd);
-
     const auto shutdown_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
     bool reaped = false;
+    struct rusage ru {};
     while (std::chrono::steady_clock::now() < shutdown_deadline) {
         int st = 0;
-        if (::waitpid(pid, &st, WNOHANG) == pid) {
+        if (::wait4(pid, &st, WNOHANG, &ru) == pid) {
+            record_vmm_rusage(ru, res.metrics);
             reaped = true;
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     if (!reaped) {
-        kill_and_reap(pid);
+        kill_and_reap(pid, res.metrics);
     }
 
     const auto wall_end = std::chrono::steady_clock::now();
+    res.metrics.vm_shutdown_ms = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(wall_end - ack_start).count());
     res.metrics.total_wall_ms = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(wall_end - wall_start).count());
     return res;

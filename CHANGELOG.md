@@ -1,7 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-01
 
+- Add Hyperlight-style sub-millisecond KVM hardware VM slice engine (`KvmSliceBackend`, `verivm slice --src/--bin`, `include/verivm/slice_guest.h`, `MicroVM.verify_slice`, and MCP tool `verify_slice_in_kvm`), running freestanding C++20/ELF workloads directly over `/dev/kvm` in ~1.0 ms with no guest OS kernel or QEMU.
+- Harden guest sandbox execution: drop workload UID/GID to non-root `65534:65534` (`PR_SET_NO_NEW_PRIVS`, recursive `/workspace` `chown`) and enforce kernel `RLIMIT_CORE`, `RLIMIT_NOFILE`, `RLIMIT_FSIZE`, and `RLIMIT_NPROC` limits (`--max-procs`, `--max-fsize-mb`).
+- Cut cold guest kernel boot latency from ~2.55 s to ~180 ms (end-to-end `true` cold run ~453 ms) via `rtc=on,pit=off,pic=off`, auto-selected `bios-microvm.bin`, kernel boot cmdline tuning, `1 ms`/`2 ms` virtio-serial polling, `-O ^has_journal -m 0` `ext4` image optimizations (`16 MiB` default workspace), stripped guest rootfs binaries, `wait4` host VMM RSS/CPU telemetry, and `scripts/benchmark.py`.
 - Add `--profile cpp` to `scripts/build_guest_assets.py` (packages `g++`/`gcc`, binutils, `make`, `ninja`, `cmake`, `ctest`, and core C/C++/Linux headers so C++ repos compile and test inside KVM).
 - Fix CTest summary and JUnit testcase parsing for CMake 4.x (`100% tests passed out of N` without `, 0 tests failed`).
 - Add `CMakeLists.txt` `install()` targets, static release build option (`-DVERIVM_STATIC=ON`), `scripts/package_release.sh`, and `.github/workflows/release.yml` to publish Linux x86_64 release tarballs with SHA-256 checksums.

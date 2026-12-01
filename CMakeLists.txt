@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(verivm VERSION 0.1.0 LANGUAGES CXX)
+project(verivm VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +10,7 @@ option(VERIVM_BUILD_TESTS "Build C++ unit tests" ON)
 option(VERIVM_STATIC "Statically link host verivm CLI for portable releases" OFF)
 
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 set(VERIVM_WARN_FLAGS -Wall -Wextra -Wpedantic)
 set(VERIVM_SAN_FLAGS)
@@ -19,13 +20,14 @@ endif()
 
 add_library(verivm_core STATIC
   src/assets.cpp
+  src/kvm_slice.cpp
   src/wire_protocol.cpp
   src/workspace.cpp
   src/qemu_backend.cpp
   src/report.cpp
 )
 target_include_directories(verivm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(verivm_core PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(verivm_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
 target_compile_options(verivm_core PRIVATE ${VERIVM_WARN_FLAGS} ${VERIVM_SAN_FLAGS})
 target_link_options(verivm_core PUBLIC ${VERIVM_SAN_FLAGS})
 
@@ -50,6 +52,7 @@ if(VERIVM_BUILD_TESTS)
   find_package(GTest REQUIRED)
   add_executable(verivm_tests
     tests/cpp/test_assets.cpp
+    tests/cpp/test_kvm_slice.cpp
     tests/cpp/test_wire_protocol.cpp
     tests/cpp/test_workspace.cpp
     tests/cpp/test_qemu_backend.cpp
@@ -69,4 +72,5 @@ install(DIRECTORY python/verivm DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/pyth
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE
 )
+install(FILES include/verivm/slice_guest.h DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/include/verivm)
 install(FILES README.md LICENSE ARCHITECTURE.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm)

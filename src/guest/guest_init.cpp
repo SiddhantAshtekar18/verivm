@@ -16,6 +16,7 @@
 #include <nlohmann/json.hpp>
 #include <poll.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/reboot.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -28,6 +29,9 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+constexpr uid_t kGuestNobodyUid = 65534;
+constexpr gid_t kGuestNobodyGid = 65534;
 
 struct FileEntry {
     bool is_dir = false;
@@ -108,6 +112,20 @@ void compute_diff(const std::map<std::string, FileEntry>& before,
     }
 }
 
+void chown_workspace_tree(const fs::path& root, uid_t uid, gid_t gid) {
+    ::lchown(root.c_str(), uid, gid);
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         it != end;
+         it.increment(ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        ::lchown(it->path().c_str(), uid, gid);
+    }
+}
+
 std::uint64_t read_kernel_boot_ms() {
     std::ifstream in("/proc/uptime");
     double up = 0.0;
@@ -136,7 +154,7 @@ std::string find_virtio_port(std::uint32_t timeout_ms) {
                 ::closedir(d);
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return {};
 }
@@ -146,6 +164,11 @@ void set_nonblocking(int fd) {
     if (flags >= 0) {
         ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     }
+}
+
+void apply_rlimit(int resource, rlim_t soft, rlim_t hard) {
+    struct rlimit rl {soft, hard};
+    ::setrlimit(resource, &rl);
 }
 
 // Cap retained output to protect host/guest memory, while callers keep draining pipes to avoid blocking the child.
@@ -185,6 +208,8 @@ struct JobExecOutcome {
 JobExecOutcome run_command_in_chroot(const std::string& command,
                                      std::uint32_t timeout_ms,
                                      std::size_t max_output_bytes,
+                                     std::uint32_t max_procs,
+                                     std::uint32_t max_fsize_mb,
                                      const std::map<std::string, std::string>& env) {
     JobExecOutcome out;
     int out_pipe[2] = {-1, -1};
@@ -230,10 +255,26 @@ JobExecOutcome run_command_in_chroot(const std::string& command,
             ::_exit(126);
         }
 
+        // Enforce process/file limits and drop privileges so RLIMIT_NPROC/FSIZE are kernel-enforced.
+        const rlim_t proc_lim = static_cast<rlim_t>(std::max(16U, max_procs));
+        const rlim_t fsize_lim = static_cast<rlim_t>(std::max(1U, max_fsize_mb)) * 1024ULL * 1024ULL;
+        apply_rlimit(RLIMIT_CORE, 0, 0);
+        apply_rlimit(RLIMIT_NOFILE, 1024, 1024);
+        apply_rlimit(RLIMIT_FSIZE, fsize_lim, fsize_lim);
+        apply_rlimit(RLIMIT_NPROC, proc_lim, proc_lim);
+
+        if (::setgid(kGuestNobodyGid) != 0 || ::setuid(kGuestNobodyUid) != 0) {
+            const char msg[] = "verivm-guest-agent: failed dropping guest privileges\n";
+            [[maybe_unused]] auto w = ::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+            ::_exit(126);
+        }
+        ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+
         ::clearenv();
         ::setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
         ::setenv("HOME", "/tmp", 1);
         ::setenv("TMPDIR", "/tmp", 1);
+        ::setenv("USER", "nobody", 1);
         ::setenv("TERM", "xterm-256color", 1);
         ::setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
         ::setenv("PYTHONUNBUFFERED", "1", 1);
@@ -288,7 +329,7 @@ JobExecOutcome run_command_in_chroot(const std::string& command,
         if (!out.timed_out && now >= deadline) {
             out.timed_out = true;
             ::kill(-child, SIGTERM);
-            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
             ::kill(-child, SIGKILL);
         }
 
@@ -405,6 +446,9 @@ int main() {
         shutdown_guest();
     }
 
+    // Ensure non-root guest worker owns ephemeral workspace files and can create/edit/unlink freely.
+    chown_workspace_tree("/newroot/workspace", kGuestNobodyUid, kGuestNobodyGid);
+
     const int agent_fd = ::open(port_path.c_str(), O_RDWR);
     if (agent_fd < 0) {
         std::cerr << "verivm-guest-agent: failed to open " << port_path << ": " << std::strerror(errno) << "\n";
@@ -438,6 +482,8 @@ int main() {
     const std::string command = job.value("command", "true");
     const std::uint32_t timeout_ms = job.value("timeout_ms", 15000U);
     const std::size_t max_output_bytes = job.value("max_output_bytes", 1024U * 1024U);
+    const std::uint32_t max_procs = job.value("max_procs", 128U);
+    const std::uint32_t max_fsize_mb = job.value("max_fsize_mb", 256U);
     std::map<std::string, std::string> env;
     if (job.contains("env") && job["env"].is_object()) {
         for (const auto& [k, v] : job["env"].items()) {
@@ -448,7 +494,8 @@ int main() {
     }
 
     const auto before = snapshot_directory("/newroot/workspace");
-    const auto outcome = run_command_in_chroot(command, timeout_ms, max_output_bytes, env);
+    const auto outcome = run_command_in_chroot(
+        command, timeout_ms, max_output_bytes, max_procs, max_fsize_mb, env);
     const auto after = snapshot_directory("/newroot/workspace");
 
     std::vector<std::string> added;
@@ -482,5 +529,10 @@ int main() {
 
     ::close(agent_fd);
     ::umount("/newroot/workspace");
+    ::umount("/newroot/tmp");
+    ::umount("/newroot/sys");
+    ::umount("/newroot/proc");
+    ::umount("/newroot/dev");
+    ::umount("/newroot");
     shutdown_guest();
 }
