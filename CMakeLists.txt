@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(verivm VERSION 0.3.0 LANGUAGES CXX C)
+project(verivm VERSION 0.3.1 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -102,6 +102,20 @@ endif()
 
 include(GNUInstallDirs)
 install(TARGETS verivm verivm-guest-agent verivm-nano verivm-sliced verivm-pool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+foreach(_spec "verivm-ctl:ctl:main" "verivm-tui:ctl:main_tui" "verivm-gui:gui:main" "verivm-mcp:mcp_server:main")
+  string(REPLACE ":" ";" _parts "${_spec}")
+  list(GET _parts 0 _bin)
+  list(GET _parts 1 _mod)
+  list(GET _parts 2 _fn)
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/launchers/${_bin}" CONTENT
+"#!/usr/bin/env python3
+import pathlib, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / \"share\" / \"verivm\" / \"python\"))
+from verivm.${_mod} import ${_fn}
+raise SystemExit(${_fn}())
+")
+  install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/launchers/${_bin}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+endforeach()
 install(PROGRAMS scripts/build_guest_assets.py DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/scripts)
 install(DIRECTORY python/verivm DESTINATION ${CMAKE_INSTALL_DATADIR}/verivm/python
   PATTERN "__pycache__" EXCLUDE

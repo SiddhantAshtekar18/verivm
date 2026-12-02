@@ -357,7 +357,7 @@ def build_rootfs(out_path: Path, profile: str = "minimal", include_site_packages
         (stage / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n")
         (stage / "etc/group").write_text("root:x:0:\nnogroup:x:65534:\n")
         (stage / "etc/hosts").write_text("127.0.0.1 localhost\n::1 localhost\n")
-        (stage / "etc/os-release").write_text(f'NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.3.0"\nPROFILE={profile}\n')
+        (stage / "etc/os-release").write_text(f'NAME="VeriVM Guest"\nID=verivm\nVERSION_ID="0.3.1"\nPROFILE={profile}\n')
 
         strip_bin = shutil.which("strip")
         if strip_bin:

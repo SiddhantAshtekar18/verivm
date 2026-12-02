@@ -8,4 +8,4 @@ __all__ = [
     "VerificationReport",
     "detect_host_kernel",
 ]
-__version__ = "0.3.0"
+__version__ = "0.3.1"

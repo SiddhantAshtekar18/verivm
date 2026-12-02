@@ -490,6 +490,48 @@ class RealMicroVmIntegrationTests(unittest.TestCase):
                 srv.terminate()
                 srv.wait(timeout=5)
 
+    def test_ctl_cli_and_tui_smoke(self) -> None:
+        from verivm.ctl import VeriVmController, VeriVmInstallation, VeriVmTui, main_ctl
+
+        install = VeriVmInstallation.discover(self.build_dir)
+        ctrl = VeriVmController(install)
+        ok, doc = ctrl.doctor()
+        self.assertTrue(ok, doc)
+        self.assertIn("0.3.1", doc)
+
+        tui = VeriVmTui(ctrl)
+        self.assertEqual(len(tui.TABS), 4)
+
+        rc_slice = main_ctl(
+            [
+                "--build-dir",
+                str(self.build_dir),
+                "slice",
+                str(REPO_ROOT / "examples" / "slice_sample" / "math_slice.cpp"),
+                "ABC",
+                "--mem-kb",
+                "128",
+            ]
+        )
+        self.assertEqual(rc_slice, 0)
+
+        rc_vm = main_ctl(
+            [
+                "--build-dir",
+                str(self.build_dir),
+                "vm",
+                str(REPO_ROOT / "examples" / "sample_repo"),
+                "python3 -m unittest discover -s tests -v",
+                "--mem-mb",
+                "128",
+            ]
+        )
+        self.assertEqual(rc_vm, 0)
+
+        import verivm.gui as gui_mod
+
+        self.assertTrue(callable(gui_mod.launch_gui))
+
 
 if __name__ == "__main__":
     unittest.main()

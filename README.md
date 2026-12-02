@@ -126,6 +126,23 @@ Start the stdio MCP server (`verify_code_in_microvm`, `verify_slice_in_kvm`, `mi
 PYTHONPATH=python python3 -m verivm.mcp_server --build-dir ./build
 ```
 
+## Desktop GUI (`verivm-gui`), TUI (`verivm-tui`) & Unified CLI (`verivm-ctl`)
+
+Launch the native GTK4 + Libadwaita desktop GUI, the matching `curses` interactive TUI, or use the streamlined `verivm-ctl` shortcuts (mirrors every GUI tab: Linux VM, KVM Slice, Pools & Snapshots, Doctor):
+
+```bash
+# Native GTK4 + Libadwaita desktop app (requires PyGObject GTK4/Adw on host)
+PYTHONPATH=python python3 -m verivm.gui
+
+# Matching interactive terminal UI (TUI)
+PYTHONPATH=python python3 -m verivm.ctl tui
+
+# Unified shortcut CLI
+PYTHONPATH=python python3 -m verivm.ctl doctor
+PYTHONPATH=python python3 -m verivm.ctl vm ./examples/sample_repo "python3 -m unittest discover -s tests -v" --tier snapshot --mem-mb 128
+PYTHONPATH=python python3 -m verivm.ctl slice ./examples/slice_sample/math_slice.cpp "ABC" --mem-kb 128 --repeat 10
+```
+
 ## Performance & Memory Floor (QEMU MicroVM vs Hardware KVM Slice)
 
 Measured on Linux KVM (`7.3.4-1-cachyos` host kernel, `7.3.6-arch1-2` guest kernel, `QEMU 11.1.3 -M microvm` with `qboot.rom`) using [scripts/benchmark_suite.py](scripts/benchmark_suite.py):
