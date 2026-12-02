@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-02
+
+- **Native GTK4 + Libadwaita Desktop GUI (`verivm-gui`)**: Add native Wayland/GTK4 desktop app ([python/verivm/gui.py](python/verivm/gui.py)) covering all execution tiers (Linux VM runner w/ presets, patch/workspace pickers, live CLI preview; Tier 1 KVM slice runner; `verivm-pool` / `verivm-sliced` pool manager + CoW snapshot cache purge; live `verivm doctor` & specs), with clean headless guard.
+- **Interactive Terminal UI (`verivm-tui`) & Unified CLI (`verivm-ctl`)**: Add shared controller ([python/verivm/ctl.py](python/verivm/ctl.py)), 4-tab `curses` TUI, and ergonomic shortcuts (`verivm-ctl vm|slice|pool|doctor|ui|tui`), plus packaged launcher installation (`verivm-gui`, `verivm-tui`, `verivm-ctl`, `verivm-mcp`) via [CMakeLists.txt](CMakeLists.txt) and [python/pyproject.toml](python/pyproject.toml).
+- **Clean Build Hygiene**: Eliminate `-Wunused-result` warnings on `lchown`/`fchown` in [src/guest/guest_init.cpp](src/guest/guest_init.cpp) under `_FORTIFY_SOURCE` toolchains.
+
 ## [0.3.0] - 2026-12-01
 
 - **Sub-100 us Pooled Hardware KVM Slices (`verivm-sliced`, `--pool`)**: Add persistent KVM warm-slot pool daemon ([src/slice_daemon.cpp](src/slice_daemon.cpp), `verivm slice --pool <sock>`), dirty-bitmap warm resets via `KVM_MEM_LOG_DIRTY_PAGES` + `KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2` (`9 us` median / `13 us` max on 4 MiB slices), `KVM_SET_FPU` + input scrubbing across pooled jobs, and `26.1 us` p50 Unix-socket wire dispatch (`27.8 KiB/slot` PSS at `300` slots).

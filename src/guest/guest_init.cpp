@@ -141,8 +141,12 @@ void seed_guest_urandom(const std::string& seed_hex) {
 #endif
 }
 
+void chown_nobody_path(const char* p) {
+    if (::lchown(p, kGuestNobodyUid, kGuestNobodyGid) != 0) {}
+}
+
 void chown_workspace_tree(const std::string& root) {
-    ::lchown(root.c_str(), kGuestNobodyUid, kGuestNobodyGid);
+    chown_nobody_path(root.c_str());
     DIR* d = ::opendir(root.c_str());
     if (!d) return;
     while (auto* e = ::readdir(d)) {
@@ -151,7 +155,7 @@ void chown_workspace_tree(const std::string& root) {
         const std::string child = root + "/" + name;
         struct stat st {};
         if (::lstat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) chown_workspace_tree(child);
-        else ::lchown(child.c_str(), kGuestNobodyUid, kGuestNobodyGid);
+        else chown_nobody_path(child.c_str());
     }
     ::closedir(d);
 }
@@ -211,7 +215,7 @@ bool ensure_parent_dirs_owned(const std::string& base, std::string_view rel) {
         const auto slash = rel.find('/', pos);
         if (slash == std::string_view::npos) return true;
         const std::string sub = base + "/" + std::string(rel.substr(0, slash));
-        if (::mkdir(sub.c_str(), 0755) == 0) ::lchown(sub.c_str(), kGuestNobodyUid, kGuestNobodyGid);
+        if (::mkdir(sub.c_str(), 0755) == 0) chown_nobody_path(sub.c_str());
         else if (errno != EEXIST) return false;
         pos = slash + 1;
     }
@@ -247,7 +251,7 @@ bool unpack_stream_workspace(const std::vector<std::uint8_t>& buf,
         off += plen;
         if (!is_safe_rel_path(rel) || !ensure_parent_dirs_owned(dst_root, rel)) { err = "unsafe or uncreatable dir path"; return false; }
         const std::string full = dst_root + "/" + rel;
-        if (::mkdir(full.c_str(), 0755) == 0 || errno == EEXIST) ::lchown(full.c_str(), kGuestNobodyUid, kGuestNobodyGid);
+        if (::mkdir(full.c_str(), 0755) == 0 || errno == EEXIST) chown_nobody_path(full.c_str());
         else { err = "failed creating workspace dir"; return false; }
         before.emplace(rel, FileEntry{true, 0, 0});
     }
@@ -275,7 +279,7 @@ bool unpack_stream_workspace(const std::vector<std::uint8_t>& buf,
             else { err = "failed writing workspace file"; return false; }
         }
         ::fchmod(fd.fd, static_cast<mode_t>(mode & 0777U));
-        ::fchown(fd.fd, kGuestNobodyUid, kGuestNobodyGid);
+        if (::fchown(fd.fd, kGuestNobodyUid, kGuestNobodyGid) != 0) {}
 
         std::uint64_t h = verivm::detail::kFnvOffsetBasis;
         verivm::detail::fnv1a_update(h, data, dlen);
@@ -490,7 +494,7 @@ int main() {
         if (::mount("tmpfs", "/newroot/workspace", "tmpfs", 0, opts) != 0) {
             log_err("verivm-guest-agent: failed mounting tmpfs workspace: ", std::strerror(errno)); shutdown_guest();
         }
-        ::lchown("/newroot/workspace", kGuestNobodyUid, kGuestNobodyGid);
+        chown_nobody_path("/newroot/workspace");
         if (!unpack_stream_workspace(bundle, "/newroot/workspace", before, err)) {
             log_err("verivm-guest-agent: unpack workspace failed: ", err.c_str()); shutdown_guest();
         }

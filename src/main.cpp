@@ -44,7 +44,7 @@ int run_doctor() {
 }
 
 void print_usage() {
-    std::cout << "verivm 0.3.0\nusage:\n"
+    std::cout << "verivm 0.3.1\nusage:\n"
               << "  verivm doctor\n"
               << "  verivm run --workspace <dir> --cmd <command> [options]\n"
               << "  verivm slice (--src <file.cpp> | --bin <file.elf|.bin>) [options]\n\n"
@@ -244,7 +244,7 @@ int main(int argc, char* argv[]) {
     if (argc < 2) { print_usage(); return 2; }
     const std::string subcmd = argv[1];
     if (subcmd == "--help" || subcmd == "-h") { print_usage(); return 0; }
-    if (subcmd == "--version") { std::cout << "verivm 0.3.0\n"; return 0; }
+    if (subcmd == "--version") { std::cout << "verivm 0.3.1\n"; return 0; }
     if (subcmd == "doctor") return run_doctor();
     if (subcmd == "slice") return handle_slice_command(argc, argv);
     if (subcmd != "run") { std::cerr << "unknown command: " << subcmd << "\n"; print_usage(); return 2; }
